@@ -1,0 +1,92 @@
+# 远端交互式 shell（基础镜像为 Ubuntu 24.04，默认提供 /bin/bash）。
+# cwd 保留本机启动目录；命令默认留在 actor 内执行，便于排查远端工具。
+actor:
+  driver: macos-vz
+  image:
+    layers:
+      - feature: ghcr.io/needy-dev/features/claude-code:1
+  command: [/bin/bash]
+  env:
+    CLAUDE_CONFIG_DIR: __LOCAL_HOME__/.config/needy-remote-claude/claude
+    # 从此 shell 启动 Claude 时，Bash 的 cwd 回传文件也需两端可见。
+    TMPDIR: /tmp
+    CLAUDE_CODE_TMPDIR: __LOCAL_HOME__/.local/share/needy-remote-claude/tmp
+    PATH: /run/needy/tools:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/run/needy/bin:__LOCAL_HOME__/.n/bin:__LOCAL_HOME__/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:__LOCAL_HOME__/Library/pnpm/bin
+  network:
+    allow: ['*']
+
+executors:
+  local:
+    driver: native
+    runner: {client: true}
+    path_map:
+      '~/.claude': '~/.config/needy-remote-claude/claude'
+
+# 工作文件在两端使用相同路径；Actor 的 HOME 和 Claude 状态仍独立。
+host_fs:
+  from: local
+  mode: identity
+  cwd: identity
+  tmp: hybrid
+  writable: true
+  roots: [/Users, /Volumes, /Applications, /Library, /System, /opt, /private, /tmp, /pkg, /cores]
+  exclude_preset: none
+  exclude: ["~/.cache/claude", "~/.config/claude"]
+
+commands:
+  - match: 'claude **'
+    to: actor
+    final: true
+  # 即便从远端调试 shell 启动 Claude，adeck hook 也在本机运行。
+  - match: '{sh,bash} ** {hook}'
+    when:
+      captures:
+        hook: '*CLAUDE_PLUGIN_ROOT*/hooks/run-hook.cmd*'
+    to: local
+    final: true
+    env: &adeck_hook_env
+      clear: true
+      pass: [CLAUDE_PLUGIN_ROOT, CLAUDE_PROJECT_DIR, CLAUDE_CODE_SESSION_ID, CLAUDE_CODE_ENTRYPOINT, TERM, COLORTERM, NO_COLOR]
+      set:
+        HOME: __LOCAL_HOME__
+        USER: __LOCAL_USER__
+        LOGNAME: __LOCAL_USER__
+        CLAUDE_CONFIG_DIR: __LOCAL_HOME__/.config/needy-remote-claude/claude
+        PATH: __LOCAL_HOME__/.n/bin:__LOCAL_HOME__/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:__LOCAL_HOME__/Library/pnpm/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+  - match: '{sh,bash} ** {hook}'
+    when:
+      captures:
+        hook: '**/ryugi-dev/adeck/*/hooks/run-hook.cmd**'
+    to: local
+    final: true
+    env: *adeck_hook_env
+
+unknown: actor
+
+files:
+  claude_canonical:
+    mode: mount
+    from: "executor:local:__LOCAL_HOME__/.config/needy-remote-claude/claude/"
+    to: "actor:__LOCAL_HOME__/.config/needy-remote-claude/claude/"
+    writable: true
+  claude:
+    mode: mount
+    from: "executor:local:~/.config/needy-remote-claude/claude/"
+    to: "actor:~/.claude/"
+    writable: true
+  claude_cache:
+    mode: sync
+    from: "host:~/.local/share/needy-remote-claude/cache/claude/"
+    to: "actor:~/.cache/claude/"
+  claude_cli_cache:
+    mode: sync
+    from: "host:~/.local/share/needy-remote-claude/cache/claude-cli-nodejs/"
+    to: "actor:~/.cache/claude-cli-nodejs/"
+  claude_config:
+    mode: sync
+    from: "host:~/.local/share/needy-remote-claude/config/claude/"
+    to: "actor:~/.config/claude/"
+  claude_state:
+    mode: sync
+    from: "host:~/.local/share/needy-remote-claude/state/claude/"
+    to: "actor:~/.local/state/claude/"

@@ -1,0 +1,89 @@
+# needy-remote-claude
+
+让 **Claude Code 在远端运行，项目和开发工具继续留在本机**。
+
+这是一套基于 [needy](https://github.com/needy-dev/needy) 的个人配置，包含启动脚本、脱敏模板、安装过程和排障记录。当前配置面向本机 macOS + 远端 Apple Silicon Mac，整理时两端使用 **needy 0.0.37**。
+
+## 解决了什么问题
+
+直接 SSH 到远端运行 Claude，通常也需要把项目、依赖、SSH Key 和开发工具搬过去。这套配置把 Claude 主进程与开发环境分开：Claude 使用远端的运行环境和网络出口，文件读写及默认开发命令仍落到本机。
+
+| 问题 | 这套配置的处理方式 |
+| --- | --- |
+| 希望 Claude 使用远端网络，同时保留本机开发环境 | 远端 Linux Actor 运行 Claude；`native` executor 在本机运行 Git、Node、包管理器、Xcode 等命令 |
+| 两端目录不同，绝对路径、`cd` 或工具引用出错 | 工作区、cwd 和 host filesystem 使用 identity 映射，保留本机绝对路径 |
+| 每次新建 Actor 都要重新设置，退出异常后丢失状态 | Claude 配置目录实时挂载到本机，保存设置、会话、信任记录和插件数据 |
+| 插件登记路径指向 macOS，Actor 却使用 Linux HOME | 同一份 Claude 配置同时挂载到本机绝对路径和 Actor 的 `~/.claude`；旧插件登记路径仍需按安装文档检查 |
+| adeck / Ryugi hook 缺少会话环境，或继承错误的 HOME/PATH | 匹配的 hook 路由到本机，只转发指定上下文变量，并设置本机 HOME/PATH |
+| 临时 socket 与 Bash 任务输出对目录的需求不同 | `TMPDIR=/tmp` 配合 hybrid `/tmp`；`CLAUDE_CODE_TMPDIR` 使用两端可见的本机目录 |
+| SSH 直连不通时无法启动 | 启动前探测 SSH TCP 端口，不通时使用缓存的 Cloudflare Quick Tunnel 地址 |
+| Quick Tunnel 重启后域名变化 | 直连可用时，从远端日志刷新备用域名；刷新失败保留旧缓存 |
+| 公网备用通道读取大量全局 skill 文件较慢 | fallback profile 额外挂载只读 skill 视图，使用 needy 默认元数据缓存；更新后新建会话刷新 |
+| Claude 内置子命令或 Feature 启动复制被错误转发 | `claude **` 和已知 Feature 内部复制命令显式留在 Actor |
+
+这里记录的是配置所针对的问题及其处理方式，当前仓库的验证范围见[安装检查](docs/INSTALL.md#8-检查安装)。
+
+## 怎么工作
+
+```mermaid
+flowchart TB
+    terminal[本机终端：任意项目目录] --> launcher[start.sh / start-zsh.sh]
+    launcher --> probe{SSH TCP 端口可达？}
+    probe -->|是| ssh[SSH 转发到远端 daemon]
+    probe -->|否| tunnel[缓存域名 + Cloudflare TCP]
+    ssh --> daemon[远端 needy daemon]
+    tunnel --> daemon
+    daemon --> actor[远端 Linux Actor：Claude Code]
+    actor -->|模型请求| network[远端网络出口]
+    actor -->|开发命令 / 指定插件 hook| executor[本机 native executor]
+    actor <-->|实时挂载 / 相同绝对路径| files[本机项目 + 独立 Claude 状态目录]
+    executor --> files
+```
+
+Claude profile 默认把捕获到的开发命令交给本机 executor。调试 shell profile 默认在 Actor 中执行命令，用来检查 Linux 环境；虽然历史文件名是 `start-zsh.sh`，它实际启动的是 **Bash**。
+
+## 安装与使用
+
+首次配置按[安装文档](docs/INSTALL.md)完成远端 daemon、客户端、模板生成和配对。遇到路径、认证或连接问题看[故障排查](docs/TROUBLESHOOTING.md)。
+
+安装后，在项目目录运行：
+
+```sh
+cd ~/projects/my-project
+needy-remote-claude
+needy-remote-claude --continue
+needy-remote-bash
+```
+
+Claude 参数会放到 needy 的 `--` 后透传。环境变量按“公共 `.env` → 当前项目 `.env`”合并，同名项由项目覆盖。`needy-remote-bash` 的额外参数属于 needy `run create`，可用 `--entry-command` 调整入口。
+
+## 仓库内容
+
+| 路径 | 用途 |
+| --- | --- |
+| `start.sh` | 启动 Claude，刷新备用地址并选择直连 / fallback profile |
+| `start-zsh.sh` | 启动远端 Bash 调试入口 |
+| `control-connection.py` | 探测、刷新域名、建立协议字节流；不在连接失败后重放请求 |
+| `examples/` | 不含凭据的配置模板；安装时生成根目录的本机配置 |
+| `bin/` | 专用 needy 包装器和终端入口 |
+| `tests/test_control_connection.py` | 直连、备用、字节保持和缓存更新的行为测试 |
+| `docs/` | 安装过程、配置说明和故障排查 |
+
+运行测试：
+
+```sh
+python3 -m unittest discover -s tests -v
+```
+
+## 适用范围与限制
+
+- 本机仍需在线并运行启动它的客户端；这不是可以关掉电脑后继续操作本机项目的远端任务系统。
+- 当前模板使用 `macos-vz`。Linux 远端需要另选 Actor driver 并补齐对应依赖，不能原样使用。
+- 配置开启可写文件映射、广泛的本机根目录访问和 `--dangerously-skip-permissions`。本机 executor 使用当前用户权限；Actor 的隔离不覆盖路由到本机的命令。请在使用前检查模板中的 `host_fs`、`commands` 和 `actor.command`。
+- SSH TCP 端口探测成功不代表 SSH 认证和转发一定成功。建流后不自动切换线路，以免重复提交创建 run 等请求。
+- Quick Tunnel 是备用入口。域名变化而 SSH 又不可达时，无法自动发现新域名，需要手动更新缓存；优先考虑有稳定域名的长期方案。
+- 只读 skill 视图用于减少备用线路上的元数据请求；本仓库没有给出公网延迟或性能提升的量化承诺。
+
+真实 `config.yaml`、`.env`、`transport.json`、会话、缓存、备份和插件副本均不纳入版本控制。根目录采用默认忽略、显式允许源码的 `.gitignore`，避免误提交运行数据。
+
+上游安装与平台说明：[Installation](https://github.com/needy-dev/needy/blob/main/docs/guides/installation.md)、[Multi-machine](https://github.com/needy-dev/needy/blob/main/docs/guides/multi-machine.md)。

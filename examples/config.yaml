@@ -1,0 +1,8 @@
+# 本文件不包含凭据；配对命令会在本机生成 contexts.remote。
+version: 1
+current_context: local
+contexts: {}
+paths:
+  state: __LOCAL_HOME__/.local/share/needy-remote-claude/state
+  data: __LOCAL_HOME__/.local/share/needy-remote-claude/data
+  runtime: __LOCAL_HOME__/.local/share/needy-remote-claude/run

@@ -1,0 +1,21 @@
+# Deny by default: this is also a live config and session directory.
+/*
+!/.gitignore
+!/README.md
+!/docs/
+!/docs/**
+!/examples/
+!/examples/**
+!/bin/
+!/bin/**
+!/start.sh
+!/start-zsh.sh
+!/control-connection.py
+!/tests/
+/tests/*
+!/tests/test_control_connection.py
+
+# Runtime artifacts are never source, including inside allowed directories.
+**/__pycache__/
+*.pyc
+.DS_Store

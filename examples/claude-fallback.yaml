@@ -1,0 +1,9 @@
+# 公网备用通道使用全局 skill 只读视图及默认 300 秒元数据缓存。
+# 全局 skill 由本机 CLI / Bash 维护；更新后重启会话可立即刷新。
+extends: claude.yaml
+files:
+  skill_assets:
+    mode: mount
+    from: "executor:local:__LOCAL_HOME__/.config/needy-remote-claude/claude/skills/"
+    to: "actor:__LOCAL_HOME__/.config/needy-remote-claude/claude/skills/"
+    writable: false

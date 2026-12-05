@@ -1,0 +1,8 @@
+# 与 Claude 备用 profile 使用相同的全局 skill 缓存策略。
+extends: shell.yaml
+files:
+  skill_assets:
+    mode: mount
+    from: "executor:local:__LOCAL_HOME__/.config/needy-remote-claude/claude/skills/"
+    to: "actor:__LOCAL_HOME__/.config/needy-remote-claude/claude/skills/"
+    writable: false

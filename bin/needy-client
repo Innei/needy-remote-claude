@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+root="$HOME/.local/share/needy-remote-claude"
+export NEEDY_CACHE_DIR="$root/cache"
+exec "$HOME/.local/bin/needy" --config "$HOME/.config/needy-remote-claude/config.yaml" "$@"
