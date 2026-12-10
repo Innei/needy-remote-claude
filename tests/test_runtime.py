@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import ANY
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'runtime.py'
@@ -114,8 +115,46 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(len(commands), 3)
         self.assertEqual({args[2] for args in commands}, {'run-1'})
         for args in commands:
-            self.assertEqual(args[-3:], ['claude', '--dangerously-skip-permissions', '--continue'])
+            self.assertEqual(args[args.index('--') + 1:],
+                             ['claude', '--dangerously-skip-permissions',
+                              '--messaging-socket-path', ANY, '--continue'])
         self.assertEqual(self.calls('stop'), [])
+
+    def test_parallel_sessions_receive_distinct_actor_local_messaging_sockets(self):
+        command, kwargs = self.command('start', '--', '--continue')
+        processes = [subprocess.Popen(command, **kwargs) for _ in range(3)]
+        for process in processes:
+            stdout, stderr = process.communicate(timeout=15)
+            self.assertEqual(process.returncode, 0, stderr + stdout)
+        sockets = []
+        for args in self.calls('exec'):
+            child = args[args.index('--') + 1:]
+            self.assertIn('--messaging-socket-path', child)
+            path = child[child.index('--messaging-socket-path') + 1]
+            self.assertEqual(Path(path).parent, Path('/tmp/cc-socks'))
+            self.assertTrue(path.endswith('.sock'))
+            self.assertLess(len(path.encode()), 108)
+            sockets.append(path)
+        self.assertEqual(len(set(sockets)), 3)
+
+    def test_explicit_messaging_socket_is_preserved(self):
+        path = '/tmp/custom-claude.sock'
+        for options in [['--messaging-socket-path', path], ['--messaging-socket-path=' + path]]:
+            with self.subTest(options=options):
+                result = self.run_cli('start', '--', *options, '--continue')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                args = self.calls('exec')[-1]
+                self.assertEqual(args[args.index('--') + 1:],
+                                 ['claude', '--dangerously-skip-permissions', *options, '--continue'])
+
+    def test_prompt_after_option_separator_does_not_override_messaging_socket(self):
+        result = self.run_cli('start', '--', '--', '--messaging-socket-path')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = self.calls('exec')[-1]
+        child = args[args.index('--') + 1:]
+        before_prompt = child[:child.index('--')]
+        self.assertIn('--messaging-socket-path', before_prompt)
+        self.assertEqual(child[-2:], ['--', '--messaging-socket-path'])
 
     def test_projects_share_vm_but_receive_their_own_cwd_and_env_files(self):
         (self.project / '.env').write_text('PROJECT=one\n')
@@ -162,7 +201,9 @@ class RuntimeTests(unittest.TestCase):
                                 env=self.env, cwd=self.project, capture_output=True, text=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stderr)
         args = self.calls('exec')[0]
-        self.assertEqual(args[args.index('--') + 1:], ['claude', '--dangerously-skip-permissions', '--continue'])
+        self.assertEqual(args[args.index('--') + 1:],
+                         ['claude', '--dangerously-skip-permissions',
+                          '--messaging-socket-path', ANY, '--continue'])
 
     def test_normal_launch_reports_reuse_without_logging_environment_values(self):
         (self.config / '.env').write_text('TOKEN=private-env-value\n')
@@ -207,7 +248,9 @@ class RuntimeTests(unittest.TestCase):
         command = next(args for args in calls if 'exec' in args)
         self.assertNotIn('-vv', command)
         self.assertTrue(any(args[:3] == ['-vv', 'config', 'profile'] for args in calls))
-        self.assertEqual(command[command.index('--') + 1:], ['claude', '--dangerously-skip-permissions', '--continue'])
+        self.assertEqual(command[command.index('--') + 1:],
+                         ['claude', '--dangerously-skip-permissions',
+                          '--messaging-socket-path', ANY, '--continue'])
         self.assertNotIn('--needy-verbose', command)
 
     def test_startup_timestamps_share_one_origin_across_phases_and_child(self):

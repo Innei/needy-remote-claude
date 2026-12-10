@@ -42,6 +42,8 @@ cp -n examples/state-cache.json state-cache.json
 
 同步复制最终文件和删除记录。Claude 的临时文件、目录锁和 socket 不会被复制。两次后台扫描之间的多次原子保存通常只回写最后一个版本。
 
+启动器为每个 Claude 进程分配独立的 `/tmp/cc-socks/needy-<随机标识>.sock`，通过 `--messaging-socket-path` 传入。Needy 的 hybrid `/tmp` 将 `cc-socks` 整个目录保存在 Actor 本地，socket 和目录准备无需访问本机挂载。`CLAUDE_CODE_TMPDIR` 继续使用两端可见的目录，供本机执行的命令回传任务输出和 cwd；不要为了迁移 socket 而整体改动它。手动指定 `--messaging-socket-path` 时，启动器保留该路径。
+
 较大的批次会自动压缩传输，减少更新日志等文本文件占用的带宽；解压后仍校验帧大小和文件内容散列。数据在两端按原格式保存。
 
 配置会生成一个继承原 `claude.yaml` 的 profile，只覆盖状态目录的来源及明确配置的直通子目录；原 profile、环境变量、命令路由和镜像锁保留。所有状态目录别名指向同一份远端缓存。项目工作区继续实时挂载，本机工具创建的项目文件无需等待后台同步。

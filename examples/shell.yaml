@@ -41,12 +41,12 @@ commands:
   - match: '{sh,bash} ** {hook}'
     when:
       captures:
-        hook: '*CLAUDE_PLUGIN_ROOT*/hooks/run-hook.cmd*'
+        hook: '**/*CLAUDE_PLUGIN_ROOT*/hooks/run-hook.cmd**'
     to: local
     final: true
     env: &adeck_hook_env
       clear: true
-      pass: [CLAUDE_PLUGIN_ROOT, CLAUDE_PROJECT_DIR, CLAUDE_CODE_SESSION_ID, CLAUDE_CODE_ENTRYPOINT, TERM, COLORTERM, NO_COLOR]
+      pass: [CLAUDE_PLUGIN_ROOT, CLAUDE_PLUGIN_DATA, CLAUDE_PROJECT_DIR, CLAUDE_CODE_SESSION_ID, CLAUDE_CODE_ENTRYPOINT, CLAUDE_ENV_FILE, CLAUDE_PID, TERM, COLORTERM, NO_COLOR, LANG, LC_ALL, LC_CTYPE]
       set:
         HOME: __LOCAL_HOME__
         USER: __LOCAL_USER__
@@ -57,6 +57,60 @@ commands:
     when:
       captures:
         hook: '**/ryugi-dev/adeck/*/hooks/run-hook.cmd**'
+    to: local
+    final: true
+    env: *adeck_hook_env
+  # Dashboard mod 通过环境变量选择 settings / pane / band；普通命令路由不会传递这些变量。
+  - match: 'node {renderer}'
+    when:
+      captures:
+        renderer: '**/plugins/cache/*/claude-dashboard/*/dist/index.js'
+    to: local
+    final: true
+    env: &dashboard_env
+      clear: true
+      pass:
+        - CLAUDE_PLUGIN_ROOT
+        - CLAUDE_PLUGIN_DATA
+        - CLAUDE_DASHBOARD_MOD
+        - CLAUDE_DASHBOARD_MOD_SETTINGS
+        - CLAUDE_DASHBOARD_SURFACE
+        - CLAUDE_DASHBOARD_PANE_VIEW
+        - CLAUDE_DASHBOARD_BAND_SESSION
+        - CLAUDE_DASHBOARD_BAND_OFF
+        - TERM
+        - COLORTERM
+        - NO_COLOR
+        - LANG
+        - LC_ALL
+        - LC_CTYPE
+      set:
+        HOME: __LOCAL_HOME__
+        USER: __LOCAL_USER__
+        LOGNAME: __LOCAL_USER__
+        CLAUDE_CONFIG_DIR: __LOCAL_HOME__/.config/needy-remote-claude/claude
+        PATH: __LOCAL_HOME__/.n/bin:__LOCAL_HOME__/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:__LOCAL_HOME__/Library/pnpm/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+  # SessionStart hook 需要插件根目录，避免在本机被展开成 /hooks/ensure-statusline.mjs。
+  - match: '{sh,bash} ** {hook}'
+    when:
+      captures:
+        hook: '**/*CLAUDE_PLUGIN_ROOT*/hooks/ensure-statusline.mjs**'
+    to: local
+    final: true
+    env: *dashboard_env
+  - match: '{sh,bash} ** {hook}'
+    when:
+      captures:
+        hook: '**/plugins/cache/*/claude-dashboard/*/hooks/ensure-statusline.mjs**'
+    to: local
+    final: true
+    env: *dashboard_env
+  # glob-match 的 ** 必须是独立路径段；**/ 跨过 shell snapshot 前缀，*CLAUDE_PLUGIN_ROOT* 匹配变量所在段。
+  # 引用 CLAUDE_PLUGIN_ROOT 的插件 hook / monitor 统一在本机运行并转发 Claude 上下文变量，缺 CLAUDE_CODE_SESSION_ID 时 adeck 评论监听会静默退出。
+  - match: '{sh,bash} ** {hook}'
+    when:
+      captures:
+        hook: '**/*CLAUDE_PLUGIN_ROOT*/**'
     to: local
     final: true
     env: *adeck_hook_env

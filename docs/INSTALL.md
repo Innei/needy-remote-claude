@@ -9,7 +9,7 @@
 在远端 Mac 的终端运行：
 
 ```sh
-brew install vfkit cloudflared
+brew install vfkit
 curl -fsSL https://raw.githubusercontent.com/needy-dev/needy/v0.0.37/install/install.sh \
   | NEEDY_VERSION=v0.0.37 NEEDY_NO_DAEMON=1 sh
 export PATH="$HOME/.local/bin:$PATH"
@@ -28,7 +28,7 @@ daemon 只监听 loopback TCP。客户端通过 SSH 的 `-W 127.0.0.1:7400` 访�
 本机保留 Git、Node、pnpm、Xcode 等日常开发环境，确认 SSH Key 可以非交互登录远端。
 
 ```sh
-brew install python cloudflared
+brew install python
 curl -fsSL https://raw.githubusercontent.com/needy-dev/needy/v0.0.37/install/install.sh \
   | NEEDY_VERSION=v0.0.37 NEEDY_NO_DAEMON=1 sh
 export PATH="$HOME/.local/bin:$PATH"
@@ -49,26 +49,20 @@ cd "$HOME/.config/needy-remote-claude"
 
 如果目标目录已有这套运行配置，保留原目录；本流程中的模板生成和配对步骤用于新安装，无需覆盖已有文件。
 
-在仓库根目录执行以下命令。它会替换本机 HOME、用户名和 cloudflared 路径，且在发现任何目标配置已存在时停止：
+在仓库根目录执行以下命令。它会替换本机 HOME 和用户名，且在发现任何目标配置已存在时停止：
 
 ```sh
 python3 - <<'PY'
 from pathlib import Path
 import json
-import shutil
 
 root = Path.cwd()
 home = Path.home()
-cloudflared = shutil.which('cloudflared')
-if not cloudflared:
-    raise SystemExit('请先安装 cloudflared')
 targets = {
     'config.yaml': 'config.yaml',
     'transport.json': 'transport.json',
     'claude.yaml': 'claude.yaml',
     'shell.yaml': 'shell.yaml',
-    'claude-fallback.yaml': 'claude-fallback.yaml',
-    'shell-fallback.yaml': 'shell-fallback.yaml',
     '.env.example': '.env',
 }
 existing = [name for name in targets.values() if (root / name).exists()]
@@ -77,7 +71,6 @@ if existing:
 replacements = {
     '__LOCAL_HOME__': str(home),
     '__LOCAL_USER__': home.name,
-    '__CLOUDFLARED__': cloudflared,
 }
 for source, target in targets.items():
     content = (root / 'examples' / source).read_text()
@@ -107,11 +100,7 @@ PY
 | --- | --- |
 | `ssh` | SSH 命令和选项数组；`-p` 后填写真实 SSH 端口 |
 | `destination` | `远端用户@远端地址`，也可使用已配置的 SSH alias |
-| `probe_host` / `probe_port` | 能直接 TCP 连接的真实 SSH 主机和端口；不是 needy 端口，也不自动解析 SSH alias |
 | `forward` | SSH 服务器视角的 daemon TCP 地址，按本流程为 `127.0.0.1:7400` |
-| `cloudflared` | 本机 cloudflared 绝对路径，生成时已填写 |
-| `hostname_file` | 本机备用域名缓存文件，生成时已填写 |
-| `remote_log` | 远端 Quick Tunnel 日志绝对路径；使用第 7 步时填写 |
 
 模板中 PATH 包含常见 Homebrew、Node 和 pnpm 目录，按自己的安装位置调整 `claude.yaml` / `shell.yaml` 中的两处 PATH。
 
@@ -160,35 +149,15 @@ needy client invite --name local-claude-client
 ```sh
 client="$HOME/.local/share/needy-remote-claude/needy"
 "$client" config context pair remote -- \
-  /usr/bin/env python3 "$HOME/.config/needy-remote-claude/control-connection.py"
+  /usr/bin/env python3 "$HOME/.config/needy-remote-claude/control-connection.py" \
+  --config "$HOME/.config/needy-remote-claude/transport.json" connect
 "$client" config use remote
 "$client" config context check remote
 ```
 
-配对会把本机专属 credential 写到忽略的 `config.yaml`，不要复制别人的 client identity。SSH 可用时不需要先配置 Cloudflare。
+配对会把本机专属 credential 写到忽略的 `config.yaml`，不要复制别人的 client identity。所有协议流经 SSH 转发到 daemon。
 
-## 7. 可选：Cloudflare Quick Tunnel 备用入口
-
-在远端保持以下进程运行：
-
-```sh
-mkdir -p "$HOME/.local/share/needy-remote-claude/tunnel"
-cloudflared tunnel --no-autoupdate --protocol http2 \
-  --url tcp://127.0.0.1:7400 \
-  --logfile "$HOME/.local/share/needy-remote-claude/tunnel/quick-tunnel.log"
-```
-
-长期使用时把同一条命令交给远端服务管理器保持运行，并让 `transport.json.remote_log` 指向该日志。客户端和服务端均需能访问 Cloudflare。Quick Tunnel 不提供固定域名；这是备用方案，不代表固定域名的 Access 配置。
-
-在本机直连正常时刷新缓存：
-
-```sh
-python3 "$HOME/.config/needy-remote-claude/control-connection.py" refresh
-```
-
-后续每次启动会自动尝试刷新。刷新只经 SSH 读取远端日志，不会在没有直连时发现新域名。备用连接仍使用原来的 needy credential 认证；域名不是凭据。
-
-## 8. 检查安装
+## 7. 检查安装
 
 先做静态与认证检查，再在项目中创建会话：
 
@@ -198,13 +167,11 @@ python3 -m unittest discover -s tests -v
 client="$HOME/.local/share/needy-remote-claude/needy"
 "$client" config profile check -f claude.yaml
 "$client" config profile check -f shell.yaml
-"$client" config profile check -f claude-fallback.yaml
-"$client" config profile check -f shell-fallback.yaml
 "$client" config context check remote
 cd ~/projects/my-project
 needy-remote-claude
 ```
 
-首次启动需要拉取和构建 Actor 镜像。进入 Claude 后核对工作目录和本机工具，并重新启动一次检查设置、会话能否保留。备用线路应在独立的测试配置中验证，保留现有连接。
+首次启动需要拉取和构建 Actor 镜像。进入 Claude 后核对工作目录和本机工具，并重新启动一次检查设置、会话能否保留。
 
-仓库整理时已检查：连接脚本行为测试、四份模板渲染后的 profile、入口参数和环境文件顺序，以及当前已配对连接。全新远端安装、模型请求和公网备用线路的真实端到端运行不作为本次仓库整理的已验证结论。
+仓库整理时已检查：连接脚本行为测试、模板渲染后的 profile、入口参数和环境文件顺序，以及当前已配对连接。全新远端安装和模型请求的真实端到端运行不作为本次仓库整理的已验证结论。
