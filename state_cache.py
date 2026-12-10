@@ -415,41 +415,102 @@ class Cache:
         self.directory = Path(directory)
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.agent = agent
+        self.trace_lock = threading.Lock()
+
+    @property
+    def trace_file(self):
+        return self.directory / ('sync-' + str(os.getpid()) + '.jsonl')
+
+    def record(self, event, **fields):
+        # Diagnostics belong to this launcher, never to Claude's terminal.
+        # Only explicitly selected metadata is recorded, never RPC bodies.
+        row = dict(time=time.time(), pid=os.getpid(), event=event, **fields)
+        line = json.dumps(row, separators=(',', ':')).encode() + b'\n'
+        try:
+            with self.trace_lock:
+                path = self.trace_file
+                if path.exists() and path.stat().st_size >= 4 * 1024 * 1024:
+                    os.replace(path, path.with_name(path.name + '.1'))
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+                try:
+                    os.write(fd, line)
+                finally:
+                    os.close(fd)
+        except OSError:
+            # A diagnostics failure must not interrupt state synchronization
+            # or fall back to printing into the interactive terminal.
+            pass
+
+    def measured(self, event, action, **fields):
+        started_at, start = time.time(), time.monotonic()
+        try:
+            value = action()
+        except Exception as error:
+            self.record(event, started_at=started_at, duration_s=round(time.monotonic()-start, 6),
+                        ok=False, error=str(error), **fields)
+            raise
+        self.record(event, started_at=started_at, duration_s=round(time.monotonic()-start, 6),
+                    ok=True, **fields)
+        return value
+
+    def remote_call(self, action, **arguments):
+        fields = {}
+        if action == 'read':
+            fields['paths'] = arguments['paths']
+        elif action == 'apply':
+            fields['paths'] = [c['path'] for c in arguments['changes']]
+            fields['file_bytes'] = sum((c['desired'] or {}).get('size', 0) for c in arguments['changes'])
+        return self.measured('rpc.' + action, lambda: self.agent.call(action, **arguments), **fields)
 
     def sync(self):
+        started_at, start = time.time(), time.monotonic()
+        self.record('sync.wait_lock')
         with (self.directory / 'sync.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            return self._sync()
+            waited = time.monotonic() - start
+            self.record('sync.lock_acquired', started_at=started_at, duration_s=round(waited, 6))
+            try:
+                result = self._sync(waited)
+            except Exception as error:
+                self.record('sync.failed', started_at=started_at, duration_s=round(time.monotonic()-start, 6), error=str(error))
+                raise
+            self.record('sync.end', started_at=started_at, duration_s=round(time.monotonic()-start, 6),
+                        uploaded=result['uploaded'], downloaded=result['downloaded'],
+                        conflicts=result['conflicts'], pending=result['pending'])
+            return result
 
-    def _sync(self):
+    def _sync(self, lock_wait_s=0):
         start = time.monotonic()
         state_path = self.directory / 'baseline.json'
         state = json.loads(state_path.read_text()) if state_path.exists() else dict(entries={}, json={})
         base = state['entries']
-        local = self.tree.snapshot()
-        remote = self.agent.call('snapshot')['entries']
+        local = self.measured('snapshot.local', self.tree.snapshot)
+        remote = self.remote_call('snapshot')['entries']
         paths = sorted(p for p in base.keys() | local.keys() | remote.keys()
                        if local.get(p) != base.get(p) or remote.get(p) != base.get(p))
+        def needs_remote_body(path):
+            observed = remote.get(path)
+            return observed is not None and observed != local.get(path) and observed != base.get(path)
         payloads = {}
         # Bound each batch rather than putting an entire plugin tree in one frame.
         wanted, estimated = [], 0
         for path in paths:
-            if remote.get(path) is None:
+            if not needs_remote_body(path):
                 continue
             size = remote[path].get('size', 0)
             if wanted and (len(wanted) >= 64 or estimated + size > 6 * 1024 * 1024):
-                payloads.update(self.agent.call('read', paths=wanted))
+                payloads.update(self.remote_call('read', paths=wanted))
                 wanted, estimated = [], 0
             wanted.append(path)
             estimated += size
         if wanted:
-            payloads.update(self.agent.call('read', paths=wanted))
+            payloads.update(self.remote_call('read', paths=wanted))
         goals, conflicts, pending = {}, [], []
         for path in paths:
             try:
-                l = self.tree.read(path)
+                l = self.measured('file.read_local', lambda: self.tree.read(path), path=path)
                 r = payloads.get(path)
-                if metadata(l) != local.get(path) or metadata(r) != remote.get(path):
+                if metadata(l) != local.get(path) or (needs_remote_body(path) and metadata(r) != remote.get(path)):
                     raise Changed('file changed after snapshot')
                 if local.get(path) == remote.get(path):
                     goal = l
@@ -477,12 +538,12 @@ class Cache:
         for change in sorted(remote_changes, key=change_order):
             length = len(json.dumps(change))
             if batch and (len(batch) >= 64 or size + length > 8 * 1024 * 1024):
-                outcomes.update(self.agent.call('apply', changes=batch))
+                outcomes.update(self.remote_call('apply', changes=batch))
                 batch, size = [], 0
             batch.append(change)
             size += length
         if batch:
-            outcomes.update(self.agent.call('apply', changes=batch))
+            outcomes.update(self.remote_call('apply', changes=batch))
         uploaded, downloaded = 0, 0
         for path, goal in sorted(goals.items(), key=lambda item: change_order(dict(path=item[0], expected=local.get(item[0]), desired=item[1]))):
             if outcomes.get(path):
@@ -490,7 +551,7 @@ class Cache:
                 continue
             try:
                 if local.get(path) != metadata(goal):
-                    self.tree.apply(path, local.get(path), goal)
+                    self.measured('file.apply_local', lambda: self.tree.apply(path, local.get(path), goal), path=path)
                     downloaded += int((goal or local.get(path) or {}).get('kind') != 'dir')
                 if remote.get(path) != metadata(goal):
                     uploaded += int((goal or remote.get(path) or {}).get('kind') != 'dir')
@@ -507,7 +568,8 @@ class Cache:
                 pending.append(dict(path=path, error=str(error)))
         atomic_json(state_path, state)
         result = dict(uploaded=uploaded, downloaded=downloaded, conflicts=conflicts, pending=pending,
-                      elapsed_s=round(time.monotonic()-start, 3), updated_at=time.time())
+                      elapsed_s=round(time.monotonic()-start, 3), updated_at=time.time(),
+                      lock_wait_s=round(lock_wait_s, 6), trace_file=str(self.trace_file))
         atomic_json(self.directory / 'status.json', result)
         return result
 
@@ -599,16 +661,16 @@ class Manager:
                     result = self.cache.sync()
                     if result['conflicts'] or result['pending']:
                         if not failed:
-                            print('needy: Claude state sync has conflicts or pending changes; inspect ' + str(self.directory / 'status.json'), file=sys.stderr, flush=True)
+                            self.cache.record('sync.pending', conflicts=result['conflicts'], pending=result['pending'])
                         failed = True
                         continue
                     if failed:
-                        print('needy: Claude state synchronization resumed', file=sys.stderr, flush=True)
+                        self.cache.record('sync.resumed')
                     failed = False
                 except Exception as error:
                     atomic_json(self.directory / 'status.json', dict(error=str(error), updated_at=time.time(), pending=True))
                     if not failed:
-                        print('needy: Claude state sync pending; remote changes retained; inspect ' + str(self.directory / 'status.json'), file=sys.stderr, flush=True)
+                        self.cache.record('sync.error', error=str(error))
                     failed = True
         thread = threading.Thread(target=worker, daemon=True)
         thread.start()
