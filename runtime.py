@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 
 import state_cache
 
@@ -191,6 +192,13 @@ class Runtime:
                    '--env-file', str(self.config / '.env')]
         if cwd != self.config and (cwd / '.env').exists():
             command.extend(['--env-file', str(cwd / '.env')])
+        options = arguments[:arguments.index('--')] if '--' in arguments else arguments
+        if not any(arg == '--messaging-socket-path' or arg.startswith('--messaging-socket-path=')
+                   for arg in options):
+            # Needy keeps /tmp/cc-socks entirely actor-local. CLAUDE_CODE_TMPDIR
+            # remains shared so commands routed to the client can return output.
+            socket = '/tmp/cc-socks/needy-' + uuid.uuid4().hex + '.sock'
+            arguments = ['--messaging-socket-path', socket, *arguments]
         command.extend(['--', 'claude', '--dangerously-skip-permissions', *arguments])
         # Replacing the launcher preserves signals, PTY input, and Claude's exit
         # status. No trap stops the VM when this one client disconnects.
