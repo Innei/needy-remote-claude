@@ -1,4 +1,5 @@
 import json
+import re
 import os
 from pathlib import Path
 import subprocess
@@ -43,6 +44,7 @@ with (root/'fake.lock').open('w') as lock:
   db.write_text(json.dumps(runs))
  elif args[:2]==['run','exec']:
   if '--actor' not in args: sys.exit(33)
+  (root/'exec-environment.json').write_text(json.dumps({'origin':os.environ.get('NEEDY_STARTUP_ORIGIN_MS')}))
   if 'save-cached' in args or 'save-conflict' in args:
    selected=next(r for r in runs if r['id']==args[2])
    generated=json.loads(Path(selected['profile']).read_text())
@@ -76,6 +78,7 @@ class RuntimeTests(unittest.TestCase):
         (self.config / 'claude.yaml').write_text('actor:\n  driver: macos-vz\n')
         (self.config / 'config.yaml').write_text('current_context: remote\n')
         (self.config / 'transport.json').write_text('{}')
+        (self.root / 'resolved.json').write_text('{"files":{}}')
         (self.config / '.env').write_text('SHARED=value\n')
         self.client = self.root / 'needy'
         self.client.write_text(FAKE)
@@ -197,14 +200,60 @@ class RuntimeTests(unittest.TestCase):
                 process.terminate()
             process.communicate(timeout=5)
 
-    def test_needy_verbose_is_consumed_without_enabling_claude_logging(self):
+    def test_needy_verbose_stops_debug_output_before_starting_claude(self):
         result = self.run_cli('start', '--', '--needy-verbose', '--continue')
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = list(map(json.loads, (self.root / 'calls.jsonl').read_text().splitlines()))
         command = next(args for args in calls if 'exec' in args)
-        self.assertEqual(command[0], '-vv')
+        self.assertNotIn('-vv', command)
+        self.assertTrue(any(args[:3] == ['-vv', 'config', 'profile'] for args in calls))
         self.assertEqual(command[command.index('--') + 1:], ['claude', '--dangerously-skip-permissions', '--continue'])
         self.assertNotIn('--needy-verbose', command)
+
+    def test_startup_timestamps_share_one_origin_across_phases_and_child(self):
+        (self.root / 'delay-list').touch()
+        self.env['NEEDY_STARTUP_TICK_SECONDS'] = '.05'
+        self.env['NEEDY_STARTUP_ORIGIN_MS'] = '1'
+        before = time.time()
+        result = self.run_cli('start', '--')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = [line for line in result.stderr.splitlines() if line.startswith('needy:')]
+        values = []
+        for line in lines:
+            match = re.match(r'needy: \[\+(\d+\.\d+)s\] ', line)
+            self.assertIsNotNone(match, line)
+            values.append(float(match.group(1)))
+        self.assertEqual(values, sorted(values))
+        self.assertLess(values[0], .2)
+        self.assertGreaterEqual(values[-1], .5)
+        origin = int(json.loads((self.root/'exec-environment.json').read_text())['origin']) / 1000
+        self.assertGreaterEqual(origin, before - .01)
+        self.assertLessEqual(origin, time.time())
+
+    def test_verbose_preflight_lists_mapping_directions_and_each_file_without_payloads(self):
+        local = self.enable_cache()
+        (local/'upload.txt').write_text('private-upload-content')
+        remote = self.root/'remote-cache'
+        remote.mkdir()
+        (remote/'download.txt').write_text('private-download-content')
+        result = self.run_cli('start', '--', '--needy-verbose', 'save-cached')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('MAP', result.stderr)
+        self.assertIn('actor:~/.claude/', result.stderr)
+        self.assertIn('local -> remote', result.stderr)
+        self.assertIn('remote -> local', result.stderr)
+        self.assertIn(str(local/'upload.txt'), result.stderr)
+        self.assertIn(str(remote/'download.txt'), result.stderr)
+        self.assertRegex(result.stderr, r'READ .*duration=[0-9.]+ms')
+        self.assertRegex(result.stderr, r'WRITE .*duration=[0-9.]+ms')
+        self.assertNotIn('private-upload-content', result.stderr)
+        self.assertNotIn('private-download-content', result.stderr)
+        before_exec, after_exec = result.stderr.split('Opening independent actor process', 1)
+        self.assertIn('READ ', before_exec)
+        self.assertNotIn('READ ', after_exec)
+        self.assertNotIn('WRITE ', after_exec)
+        self.assertEqual((local/'download.txt').read_text(), 'private-download-content')
+        self.assertEqual((remote/'upload.txt').read_text(), 'private-upload-content')
 
     def test_waiting_for_an_update_lock_reports_progress_before_running_a_client(self):
         import fcntl

@@ -99,6 +99,7 @@ class Tree:
         self.root = Path(root).expanduser().resolve()
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.hashes = {}
+        self.observer = None
         self.passthrough = tuple(passthrough)
         for relative in self.passthrough:
             self.path(relative).mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -118,7 +119,26 @@ class Tree:
                 raise ValueError('cache path traverses a symlink')
         return self.root / relative
 
+    @contextmanager
+    def operation(self, operation, relative):
+        if self.observer is None:
+            yield
+            return
+        started_at, start = time.time(), time.monotonic()
+        ok = False
+        try:
+            yield
+            ok = True
+        finally:
+            self.observer(dict(operation=operation, path=str(self.root / relative),
+                               relative=relative, started_at=started_at,
+                               duration_ms=round((time.monotonic()-start)*1000, 3), ok=ok))
+
     def read(self, relative, payload=True):
+        with self.operation('READ' if payload else 'INSPECT', relative):
+            return self._read(relative, payload)
+
+    def _read(self, relative, payload=True):
         path = self.path(relative)
         try:
             before = path.lstat()
@@ -198,6 +218,10 @@ class Tree:
                 pass
 
     def apply(self, relative, expected, desired):
+        with self.operation('DELETE' if desired is None else 'WRITE', relative):
+            return self._apply(relative, expected, desired)
+
+    def _apply(self, relative, expected, desired):
         path = self.path(relative)
         data = None
         if desired is not None:
@@ -267,10 +291,13 @@ def serve(root, passthrough=()):
     tree = Tree(root, passthrough)
     for line in sys.stdin.buffer:
         request = {}
+        observations = []
+        tree.observer = None
         try:
             if len(line) > MAX_FRAME:
                 raise ValueError('cache request exceeds frame limit')
             request = decode_frame(line)
+            tree.observer = observations.append if request.get('diagnostics') else None
             action = request['action']
             if action == 'snapshot':
                 value = dict(root=str(tree.root), entries=tree.snapshot())
@@ -289,6 +316,8 @@ def serve(root, passthrough=()):
             response = dict(id=request['id'], ok=True, value=value)
         except Exception as error:
             response = dict(id=request.get('id'), ok=False, error=str(error))
+        if tree.observer is not None:
+            response['observations'] = observations
         sys.stdout.buffer.write(encode_frame(response))
         sys.stdout.buffer.flush()
 
@@ -299,6 +328,7 @@ class Agent:
         self.process = None
         self.serial = 0
         self.stderr = None
+        self.observer = None
 
     def close(self, abort=False):
         if self.process is not None:
@@ -360,6 +390,9 @@ class Agent:
             response = decode_frame(response)
             if response['id'] != self.serial:
                 raise RuntimeError('state-cache response ID mismatch')
+            if self.observer is not None:
+                for observation in response.get('observations', []):
+                    self.observer(observation)
             if not response['ok']:
                 raise RuntimeError('remote state-cache: ' + response['error'])
             return response['value']
@@ -416,6 +449,7 @@ class Cache:
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.agent = agent
         self.trace_lock = threading.Lock()
+        self.observer = None
 
     @property
     def trace_file(self):
@@ -440,6 +474,8 @@ class Cache:
             # A diagnostics failure must not interrupt state synchronization
             # or fall back to printing into the interactive terminal.
             pass
+        if self.observer is not None:
+            self.observer(row)
 
     def measured(self, event, action, **fields):
         started_at, start = time.time(), time.monotonic()
@@ -454,6 +490,8 @@ class Cache:
         return value
 
     def remote_call(self, action, **arguments):
+        if self.observer is not None:
+            arguments['diagnostics'] = True
         fields = {}
         if action == 'read':
             fields['paths'] = arguments['paths']
@@ -645,6 +683,31 @@ class Manager:
         command = [*transport['ssh'], transport['destination'], shlex.join([remote_python, '-u', '-c', source, 'agent', self.remote, json.dumps(self.passthrough)])]
         self.agent = Agent(command, timeout=float(settings.get('timeout_seconds', 60)))
         self.cache = Cache(self.local, self.directory, self.agent, self.passthrough)
+
+    @contextmanager
+    def startup_details(self, feedback):
+        """Detailed sync output is scoped to preflight, before a child owns TTY."""
+        def display(row):
+            event = row['event']
+            if event == 'file.operation':
+                feedback(f"{row['operation']} {row['side']} {json.dumps(row['path'], ensure_ascii=False)} "
+                         f"duration={row['duration_ms']:.3f}ms {'ok' if row['ok'] else 'failed'} (filesystem operation)")
+            elif event.startswith('rpc.'):
+                direction = 'remote -> local' if event in ('rpc.read', 'rpc.snapshot') else 'local -> remote'
+                paths = json.dumps(row.get('paths', []), ensure_ascii=False)
+                feedback(f"RPC {event[4:].upper()} {direction} paths={paths} "
+                         f"duration={row['duration_s']*1000:.3f}ms (whole batch round trip)")
+        self.cache.observer = display
+        self.cache.tree.observer = lambda row: self.cache.record('file.operation', side='local', **row)
+        self.agent.observer = lambda row: self.cache.record('file.operation', side='remote', **row)
+        feedback('MAP local ' + json.dumps(str(self.local)) + ' <-> remote cache ' + json.dumps(self.remote))
+        feedback('Startup file details: ' + str(self.cache.trace_file))
+        try:
+            yield
+        finally:
+            self.cache.observer = None
+            self.cache.tree.observer = None
+            self.agent.observer = None
 
     def prepare(self):
         result = self.cache.sync()
