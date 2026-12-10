@@ -51,7 +51,13 @@ with (root/'fake.lock').open('w') as lock:
    (remote/'.claude.json').write_text('{"value":1}')
    if 'save-conflict' in args: (root/'config/claude/.claude.json').write_text('{"value":2}')
    if 'wait-cached' in args:
-    print('remote update ready',flush=True);time.sleep(1.5)
+    print('remote update ready',flush=True)
+    if 'wait-until-release' in args:
+     deadline=time.monotonic()+8
+     while not (root/'release-exec').exists():
+      if time.monotonic()>deadline:sys.exit(99)
+      time.sleep(.02)
+    else:time.sleep(1.5)
    if 'exit-sigterm' in args:
     import signal
     os.kill(os.getpid(),signal.SIGTERM)
@@ -292,6 +298,52 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(json.loads((local/'.claude.json').read_text()),{'value':2})
         self.assertEqual(json.loads((self.root/'remote-cache/.claude.json').read_text()),{'value':1})
         self.assertIn('retained',result.stderr)
+
+    def test_background_sync_records_a_conflict_without_printing_into_the_live_terminal(self):
+        local=self.enable_cache()
+        secret='private-value-must-not-appear-in-sync-trace'
+        (local/'private.json').write_text(json.dumps({'secret':secret}))
+        result=self.run_cli('start','--','save-conflict','wait-cached')
+        self.assertEqual(result.returncode,75,result.stderr)
+        active,separator,shutdown=result.stderr.partition('needy: Flushing remote Claude state')
+        self.assertTrue(separator,result.stderr)
+        self.assertNotIn('Claude state sync has conflicts',active)
+        self.assertNotIn('Claude state sync pending',active)
+        self.assertNotIn('synchronization resumed',active)
+        traces=list((self.root/'runtime/state-cache').glob('*/sync-*.jsonl'))
+        self.assertTrue(traces,'background diagnostics were not recorded')
+        text='\n'.join(p.read_text() for p in traces)
+        events=[json.loads(line) for line in text.splitlines()]
+        self.assertTrue(any(e['event']=='sync.pending' for e in events))
+        self.assertNotIn(secret,text)
+        self.assertIn('retained',shutdown)
+
+    def test_background_sync_recovery_stays_out_of_the_terminal(self):
+        local=self.enable_cache()
+        command,kwargs=self.command('start','--','save-conflict','wait-cached','wait-until-release')
+        process=subprocess.Popen(command,**kwargs)
+        def events():
+            return [json.loads(line) for p in (self.root/'runtime/state-cache').glob('*/sync-*.jsonl') for line in p.read_text().splitlines()]
+        def wait_for(event):
+            deadline=time.monotonic()+5
+            while time.monotonic()<deadline:
+                if any(e['event']==event for e in events()):
+                    self.assertIsNone(process.poll())
+                    return
+                time.sleep(.02)
+            self.fail('no diagnostic event: '+event)
+        try:
+            wait_for('sync.pending')
+            (local/'.claude.json').write_text('{"value":1}')
+            wait_for('sync.resumed')
+        finally:
+            (self.root/'release-exec').touch()
+            stdout,stderr=process.communicate(timeout=10)
+        self.assertEqual(process.returncode,0,stderr)
+        active,separator,_=stderr.partition('needy: Flushing remote Claude state')
+        self.assertTrue(separator,stderr)
+        self.assertNotIn('Claude state sync',active)
+        self.assertNotIn('synchronization resumed',active)
 
     def test_cached_connection_preparation_does_not_block_the_independent_run_query(self):
         self.enable_cache()

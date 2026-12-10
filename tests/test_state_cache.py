@@ -1,4 +1,5 @@
 import base64
+import fcntl
 import importlib.util
 import json
 import random
@@ -47,6 +48,41 @@ class StateCacheTests(unittest.TestCase):
         self.assertEqual(result['uploaded'], 0)
         self.assertEqual(self.cache.sync()['downloaded'], 0)
 
+    def test_sync_trace_separates_lock_wait_from_transfer_and_records_no_file_contents(self):
+        self.write(self.local,'private.json','{"secret":"do-not-log-this-content"}')
+        metadata=self.root/'metadata'
+        code='''
+import sys,json
+sys.path.insert(0,sys.argv[1])
+import state_cache
+agent=state_cache.Agent([sys.executable,sys.argv[2],'agent',sys.argv[5]])
+try:print(json.dumps(state_cache.Cache(sys.argv[3],sys.argv[4],agent).sync()),flush=True)
+finally:agent.close()
+'''
+        with (metadata/'sync.lock').open('a') as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX)
+            process=subprocess.Popen([sys.executable,'-c',code,str(SCRIPT.parent),str(SCRIPT),str(self.local),str(metadata),str(self.remote)],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+            try:
+                deadline=time.monotonic()+2
+                while time.monotonic()<deadline:
+                    logs=list(metadata.glob('sync-*.jsonl'))
+                    if logs and 'sync.wait_lock' in logs[0].read_text():break
+                    time.sleep(.01)
+                else:self.fail('lock wait was not traced before the blocking call')
+                time.sleep(.1)
+            finally:
+                fcntl.flock(lock,fcntl.LOCK_UN)
+                stdout,stderr=process.communicate(timeout=5)
+        self.assertEqual(process.returncode,0,stderr)
+        result=json.loads(stdout)
+        self.assertGreaterEqual(result['lock_wait_s'],.08)
+        text=Path(result['trace_file']).read_text()
+        events=[json.loads(line) for line in text.splitlines()]
+        self.assertTrue(any(e['event']=='rpc.apply' and 'private.json' in e['paths'] for e in events))
+        self.assertTrue(any(e['event']=='sync.end' and e['duration_s']>=result['lock_wait_s'] for e in events))
+        self.assertNotIn('do-not-log-this-content',text)
+        self.assertEqual(Path(result['trace_file']).stat().st_mode&0o777,0o600)
+
     def test_nonoverlapping_json_edits_are_merged_in_both_directions(self):
         self.write(self.local, '.claude.json', '{"theme":"dark","sessions":1}')
         self.cache.sync()
@@ -55,6 +91,50 @@ class StateCacheTests(unittest.TestCase):
         self.cache.sync()
         for root in [self.local, self.remote]:
             self.assertEqual(json.loads((root / '.claude.json').read_text()), {'theme': 'light', 'sessions': 2})
+
+    def test_local_and_identical_edits_sync_without_fetching_the_unchanged_remote_body(self):
+        code='''
+import sys,time,types
+sys.path.insert(0,sys.argv[1])
+import state_cache
+original=sys.stdin
+class SlowReads:
+    def __iter__(self):
+        for line in original.buffer:
+            if state_cache.decode_frame(line)['action']=='read':time.sleep(2)
+            yield line
+sys.stdin=types.SimpleNamespace(buffer=SlowReads())
+state_cache.serve(sys.argv[2])
+'''
+        agent=self.module.Agent([sys.executable,'-c',code,str(SCRIPT.parent),str(self.remote)],timeout=.8)
+        self.addCleanup(agent.close)
+        cache=self.module.Cache(self.local,self.root/'metadata',agent)
+        self.write(self.local,'settings.json','{"value":0}')
+        cache.sync()
+        self.write(self.local,'settings.json','{"value":1}')
+        uploaded=cache.sync()
+        self.assertFalse(uploaded['pending'])
+        self.assertEqual((self.remote/'settings.json').read_text(),'{"value":1}')
+        for root in [self.local,self.remote]:self.write(root,'settings.json','{"value":2}')
+        equal=cache.sync()
+        self.assertFalse(equal['pending'])
+        self.assertFalse(equal['conflicts'])
+        self.assertEqual(cache.sync()['uploaded'],0)
+
+    def test_remote_edit_after_snapshot_survives_a_local_only_upload(self):
+        self.write(self.local,'settings.json','{"value":0}')
+        self.cache.sync()
+        self.write(self.local,'settings.json','{"value":1}')
+        call=self.agent.call
+        def change_after_snapshot(action,**arguments):
+            result=call(action,**arguments)
+            if action=='snapshot':self.write(self.remote,'settings.json','{"value":2}')
+            return result
+        self.agent.call=change_after_snapshot
+        result=self.cache.sync()
+        self.assertEqual([p['path'] for p in result['pending']],['settings.json'])
+        self.assertEqual((self.local/'settings.json').read_text(),'{"value":1}')
+        self.assertEqual((self.remote/'settings.json').read_text(),'{"value":2}')
 
     def test_same_json_key_conflict_preserves_both_files_and_is_reported(self):
         self.write(self.local, 'settings.json', '{"theme":"dark"}')
