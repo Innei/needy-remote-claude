@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 
@@ -13,15 +14,19 @@ import fcntl,json,os,sys,time
 from pathlib import Path
 root=Path(os.environ['FAKE_ROOT'])
 args=sys.argv[1:]
+verbose=args[:1]==['-vv']
+if verbose: args=args[1:]
 with (root/'fake.lock').open('w') as lock:
  fcntl.flock(lock,fcntl.LOCK_EX)
  db=root/'runs.json'
  runs=json.loads(db.read_text()) if db.exists() else []
- with (root/'calls.jsonl').open('a') as log: log.write(json.dumps(args)+'\n')
+ with (root/'calls.jsonl').open('a') as log: log.write(json.dumps((['-vv'] if verbose else [])+args)+'\n')
  if args[:3]==['config','profile','fingerprint']:
   import hashlib
   path=Path(args[3]);print(hashlib.sha256(path.read_bytes()).hexdigest())
- elif args[:2]==['run','ls']: print(json.dumps(runs))
+ elif args[:2]==['run','ls']:
+  if (root/'delay-list').exists(): time.sleep(.5)
+  print(json.dumps(runs))
  elif args[:2]==['run','create']:
   if (root/'fail-create').exists():
    print('create failed',file=sys.stderr);sys.exit(9)
@@ -134,6 +139,85 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         args = self.calls('exec')[0]
         self.assertEqual(args[args.index('--') + 1:], ['claude', '--dangerously-skip-permissions', '--continue'])
+
+    def test_normal_launch_reports_reuse_without_logging_environment_values(self):
+        (self.config / '.env').write_text('TOKEN=private-env-value\n')
+        self.assertEqual(self.run_cli('start', '--').returncode, 0)
+        result = self.run_cli('start', '--', '--continue')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('profile', result.stderr.lower())
+        self.assertIn('reus', result.stderr.lower())
+        self.assertIn('run-1', result.stderr)
+        self.assertNotIn('private-env-value', result.stderr)
+        self.assertEqual(result.stdout, '')
+
+    def test_a_slow_query_reports_its_phase_before_it_finishes(self):
+        import select
+        (self.root / 'delay-list').touch()
+        self.env['NEEDY_STARTUP_TICK_SECONDS'] = '.05'
+        command, kwargs = self.command('start', '--')
+        process = subprocess.Popen(command, **kwargs)
+        try:
+            lines = []
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                if select.select([process.stderr], [], [], .2)[0]:
+                    line = process.stderr.readline()
+                    lines.append(line)
+                    if 'still waiting' in line.lower() and 'shared' in line.lower():
+                        self.assertIsNone(process.poll())
+                        break
+            else:
+                self.fail('no live waiting feedback: ' + ''.join(lines))
+            self.assertIn('shared', ''.join(lines).lower())
+            self.assertEqual(process.wait(timeout=5), 0)
+        finally:
+            if process.poll() is None:
+                process.terminate()
+            process.communicate(timeout=5)
+
+    def test_needy_verbose_is_consumed_without_enabling_claude_logging(self):
+        result = self.run_cli('start', '--', '--needy-verbose', '--continue')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = list(map(json.loads, (self.root / 'calls.jsonl').read_text().splitlines()))
+        command = next(args for args in calls if 'exec' in args)
+        self.assertEqual(command[0], '-vv')
+        self.assertEqual(command[command.index('--') + 1:], ['claude', '--dangerously-skip-permissions', '--continue'])
+        self.assertNotIn('--needy-verbose', command)
+
+    def test_waiting_for_an_update_lock_reports_progress_before_running_a_client(self):
+        import fcntl
+        import select
+        self.env['NEEDY_STARTUP_TICK_SECONDS'] = '.03'
+        with (self.root / 'update.lock').open('w') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            command, kwargs = self.command('start', '--')
+            process = subprocess.Popen(command, **kwargs)
+            try:
+                lines = []
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    if select.select([process.stderr], [], [], .2)[0]:
+                        line = process.stderr.readline()
+                        lines.append(line)
+                        if 'still waiting' in line.lower():
+                            break
+                else:
+                    self.fail('no live lock feedback: ' + ''.join(lines))
+                self.assertIn('update lock', ''.join(lines).lower())
+                self.assertFalse((self.root / 'calls.jsonl').exists())
+            finally:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+                if process.poll() is None:
+                    process.communicate(timeout=5)
+            self.assertEqual(process.returncode, 0)
+
+    def test_failed_creation_identifies_the_failed_stage_without_retry(self):
+        (self.root / 'fail-create').touch()
+        result = self.run_cli('start', '--')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertRegex(result.stderr.lower(), r'creat[^\n]*failed')
+        self.assertEqual(len(self.calls('create')), 1)
 
 
 if __name__ == '__main__':

@@ -70,6 +70,12 @@ python3 ~/.config/needy-remote-claude/runtime.py stop
 
 `stop` 会结束当前兼容环境及其中的会话；先退出其中的 Claude。配置或客户端构建改变后，新启动会选择新环境，已有环境不会被自动结束。
 
+### 启动进度与 Needy 诊断日志
+
+普通启动默认在 stderr 显示当前阶段：等待更新锁、读取配置和 profile、等待创建锁、查询或创建共享 VM、连接控制端、请求独立进程以及等待远端启动确认。某个阶段超过 5 秒会持续显示该阶段的等待耗时，远端确认进程启动后停止进度提示。
+
+需要详细诊断时，使用 `needy-remote-claude --needy-verbose`；入口会把 Needy 的 `-vv` 用于各次查询和执行，并记录阶段耗时。`--needy-verbose` 由入口消费，其余参数继续透传。进度不输出 `.env` 的内容，状态命令的 JSON 和进程 stdout 保持原样。
+
 ### 同步更新本机与远端
 
 安装 `bin/needy-remote-update` 到 `~/.local/bin`，参照 `examples/update.json` 创建私有的根目录 `update.json`。自定义 launchd wrapper 需填写 `remote_launcher`，与远端 plist 的入口一致。
