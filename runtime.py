@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Reuse one compatible remote Claude environment across local terminals."""
 
+from contextlib import nullcontext
 import fcntl
 import hashlib
 import json
@@ -14,6 +15,14 @@ import time
 import state_cache
 
 UNQUERIED = object()
+STARTED = time.monotonic()
+STARTED_UNIX_MS = time.time_ns() // 1_000_000
+OUTPUT_LOCK = threading.Lock()
+
+
+def feedback(message):
+    with OUTPUT_LOCK:
+        print(f'needy: [+{time.monotonic() - STARTED:.1f}s] ' + message, file=sys.stderr, flush=True)
 
 
 class Phase:
@@ -24,7 +33,7 @@ class Phase:
         self.stop = threading.Event()
 
     def write(self, message):
-        print('needy: ' + message, file=sys.stderr, flush=True)
+        feedback(message)
 
     def __enter__(self):
         self.since = time.monotonic()
@@ -60,12 +69,18 @@ class Runtime:
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.cache = state_cache.load(self.config, self.directory)
         self.profile = self.config / 'claude.yaml'
+        self.resolved = None
         if self.cache is not None:
             with Phase('Preparing remote state-cache profile', progress, verbose):
                 resolved = json.loads(self.command('config', 'profile', 'show', str(self.profile), '--resolved', '-o', 'json'))
                 self.profile = state_cache.derive_profile(
                     self.profile, resolved, self.cache.local, self.cache.remote,
                     self.cache.directory, self.cache.passthrough)
+                self.resolved = dict(resolved.get('files', {}))
+                for name, override in json.loads(self.profile.read_text()).get('files', {}).items():
+                    self.resolved[name] = dict(self.resolved.get(name, {}), **override)
+        elif verbose:
+            self.resolved = json.loads(self.command('config', 'profile', 'show', str(self.profile), '--resolved', '-o', 'json')).get('files', {})
         digest = hashlib.sha256()
         # cwd and project .env are deliberately excluded: they belong to each
         # Claude process. Hash config bytes, never log credentials or env values.
@@ -111,7 +126,7 @@ class Runtime:
             run = self.live_run()
         if run:
             if self.progress:
-                print('needy: Reusing shared environment ' + run['id'], file=sys.stderr, flush=True)
+                feedback('Reusing shared environment ' + run['id'])
             return run['id']
         # Use the original profile path so its inline image lock stays effective.
         # The entry program is launched by guest init, outside capture routing.
@@ -146,7 +161,8 @@ class Runtime:
                 failures = []
                 def prepare():
                     try:
-                        with Phase('Synchronizing Claude state with the remote cache', self.progress, self.verbose):
+                        details = self.cache.startup_details(feedback) if self.verbose else nullcontext()
+                        with details, Phase('Synchronizing Claude state with the remote cache', self.progress, self.verbose):
                             self.cache.prepare()
                     except Exception as error:
                         failures.append(error)
@@ -170,7 +186,7 @@ class Runtime:
                     cwd = Path(logical)
             except OSError:
                 pass
-        command = [self.client, *(['-vv'] if self.verbose else []), 'run', 'exec', ident, '--actor',
+        command = [self.client, 'run', 'exec', ident, '--actor',
                    '-t' if sys.stdin.isatty() else '-T', '--cwd', str(cwd),
                    '--env-file', str(self.config / '.env')]
         if cwd != self.config and (cwd / '.env').exists():
@@ -178,7 +194,7 @@ class Runtime:
         command.extend(['--', 'claude', '--dangerously-skip-permissions', *arguments])
         # Replacing the launcher preserves signals, PTY input, and Claude's exit
         # status. No trap stops the VM when this one client disconnects.
-        print('needy: Opening independent actor process in ' + ident, file=sys.stderr, flush=True)
+        feedback('Opening independent actor process in ' + ident)
         environment = dict(os.environ, NEEDY_STARTUP_PROGRESS='1')
         if self.cache is not None:
             update = getattr(self, 'update_lock', None)
@@ -188,6 +204,9 @@ class Runtime:
 
 
 def main():
+    # The same epoch travels into CLI subprocesses; their phase timers still
+    # use monotonic clocks. Ignore an inherited origin from another launch.
+    os.environ['NEEDY_STARTUP_ORIGIN_MS'] = str(STARTED_UNIX_MS)
     if len(sys.argv) < 2 or sys.argv[1] not in ('start', 'status', 'stop'):
         raise SystemExit('usage: runtime.py start [-- CLAUDE_ARGS...] | status | stop')
     arguments = sys.argv[2:]
@@ -208,6 +227,12 @@ def main():
             fcntl.flock(update, fcntl.LOCK_SH)
         runtime = Runtime(progress, verbose)
         runtime.update_lock = update
+        if verbose and progress:
+            for name, mapping in (runtime.resolved or {}).items():
+                if isinstance(mapping, dict):
+                    feedback('MAP ' + name + ' ' + json.dumps(mapping.get('from')) + ' -> ' + json.dumps(mapping.get('to'))
+                             + ' mode=' + str(mapping.get('mode', 'unknown')))
+            feedback('MAP workspace executor:local:' + json.dumps(str(Path.home())) + ' -> actor:' + json.dumps(str(Path.home())))
         return runtime.run(sys.argv[1], arguments)
 
 
@@ -215,5 +240,5 @@ if __name__ == '__main__':
     try:
         raise SystemExit(main())
     except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
-        print('needy: shared environment failed: ' + str(error), file=sys.stderr)
+        feedback('shared environment failed: ' + str(error))
         raise SystemExit(1)
