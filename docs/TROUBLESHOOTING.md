@@ -4,21 +4,20 @@
 
 | 现象 | 检查位置与处理 |
 | --- | --- |
-| `direct SSH is unavailable and there is no cached Cloudflare endpoint` | 先恢复 SSH，再执行 `control-connection.py refresh`；或从远端实际日志取得当前域名，手动写入 `quick-tunnel-hostname` |
-| SSH 端口可达，但连接仍失败 | `route` 只探测 TCP。检查 SSH Key、主机密钥、账号和转发权限；连接脚本不会在协议流启动后再重试备用线路 |
-| fallback 仍无法连通 | 检查两端 cloudflared、远端进程、域名缓存和 `forward` 对应的 daemon 端口；Quick Tunnel 重启后旧域名会失效 |
+| SSH 超时或拒绝连接 | 检查 `transport.json` 中 SSH 主机和 `-p` 端口，以及远端网络和 sshd；连接不会自动切换线路 |
+| SSH 认证失败 | 用同样的 SSH 参数测试 `true`；检查 SSH Key、主机密钥和账号，保留主机密钥校验 |
+| `channel open failed` / 转发被拒 | 检查远端 daemon 是否监听 `forward` 指定的 loopback 端口，以及 sshd 是否允许 TCP 转发 |
 | credential / identity 错误 | 用专用包装器执行 `config context check remote`，由远端重新签发邀请后再配对；不要提交或复用他人的 `config.yaml` |
-| `refresh` 没有产生域名 | 检查 `remote_log`。脚本只读取日志最后 64 KiB，并使用最后一个 `https://*.trycloudflare.com`；失败时保留缓存并向 stderr 提示 |
 
 排查命令：
 
 ```sh
-python3 control-connection.py route
-python3 control-connection.py refresh
 "$HOME/.local/share/needy-remote-claude/needy" config context check remote
 ```
 
 不要直接执行 `connect` 并向其输入普通文字来测试：stdout 是 needy 协议流，日志必须写到 stderr。
+
+连接脚本只执行 SSH `-W`，直接保留 SSH 的 stderr 和退出码。修改 connector 命令后，新命令会建立独立的代理连接；已有连接不会自动迁移。
 
 ## 工作目录和命令执行位置
 
@@ -40,19 +39,21 @@ python3 control-connection.py refresh
 
 模板针对 `run-hook.cmd` 设置了两类匹配：含 `CLAUDE_PLUGIN_ROOT` 的调用，以及 `ryugi-dev/adeck` 缓存路径。命中的 hook 会在本机运行，恢复本机 HOME / USER / LOGNAME / PATH，并传递会话上下文。
 
+Claude 会将 Monitor 和 Bash 命令包在 shell snapshot 中。`glob-match` 的 `**` 必须独立成路径段，`**CLAUDE_PLUGIN_ROOT**` 仍不能跨过 snapshot 路径中的 `/`。模板采用 `**/*CLAUDE_PLUGIN_ROOT*/hooks/run-hook.cmd**`，其他插件路径采用 `**/*CLAUDE_PLUGIN_ROOT*/**`。缺少 `CLAUDE_CODE_SESSION_ID` 时，adeck 评论监听会直接退出且返回 0；排查时应验证变量确实到达本机，而不能只看退出码。修改规则后需要新建 run，已有 run 保留原规则。
+
 这些规则不是所有插件的通用适配。插件换了调用形式或 marketplace 名称时，先检查真实命令是否匹配，再更新模板。模板中的主机绝对路径应由安装过程替换。
+
+## Dashboard 启动时报 JSON Parse error
+
+`claude-dashboard` mod 在启动时用 `CLAUDE_DASHBOARD_MOD_SETTINGS=1` 请求 renderer 输出 JSON。needy 可以把这条 Node 命令转发到本机，但普通路由只默认传递终端和语言变量；丢失 Dashboard 模式变量后，renderer 输出的是带颜色的状态栏文本，mod 再把它当作 JSON 解析就会报错。
+
+Claude 和 shell profile 为插件缓存内的 `claude-dashboard/*/dist/index.js` 设置专用规则，传递 settings、pane、view、band 的模式变量，并恢复本机 HOME、PATH 和独立的 `CLAUDE_CONFIG_DIR`。同一插件的 `ensure-statusline.mjs` 启动 hook 也需要传递 `CLAUDE_PLUGIN_ROOT` 和 `CLAUDE_PLUGIN_DATA`，否则 shell 会把脚本路径展开成 `/hooks/ensure-statusline.mjs`，报 `MODULE_NOT_FOUND`。修改配置后，新建 run 才会加载新规则，已有 run 不会自动更新。
 
 ## 临时文件、socket 和 Bash 输出
 
 - `TMPDIR=/tmp` 配合 `host_fs.tmp: hybrid`，让 Unix socket 等需要留在 Actor 的对象使用该视图。
 - `CLAUDE_CODE_TMPDIR` 放到本机专用目录，给任务输出和 cwd 回传提供两端可见路径。
 - 升级 needy 后仍需保留这两个目录的用途差异；不要仅为统一路径把它们都改到主机映射目录。
-
-## 备用线路读取 skills 较慢
-
-fallback profile 继承对应主 profile，并在同一个绝对路径额外挂载 `claude/skills/` 的只读视图。配置注释采用 needy 默认 300 秒元数据缓存。
-
-在本机维护全局 skills；更新后重新创建会话可立即刷新。此策略只覆盖这个 skills 子目录，不等于对全部插件文件或整个工作区做离线缓存。
 
 ## 为什么两条命令显式留在 Actor
 

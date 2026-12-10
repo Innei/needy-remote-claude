@@ -9,10 +9,5 @@
     "ConnectTimeout=5"
   ],
   "destination": "remote-user@remote.example.com",
-  "probe_host": "remote.example.com",
-  "probe_port": 22,
-  "forward": "127.0.0.1:7400",
-  "cloudflared": "__CLOUDFLARED__",
-  "hostname_file": "__LOCAL_HOME__/.config/needy-remote-claude/quick-tunnel-hostname",
-  "remote_log": "/Users/remote-user/.local/share/needy-remote-claude/tunnel/quick-tunnel.log"
+  "forward": "127.0.0.1:7400"
 }

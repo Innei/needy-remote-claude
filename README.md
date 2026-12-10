@@ -16,23 +16,18 @@
 | 插件登记路径指向 macOS，Actor 却使用 Linux HOME | 同一份 Claude 配置同时挂载到本机绝对路径和 Actor 的 `~/.claude`；旧插件登记路径仍需按安装文档检查 |
 | adeck / Ryugi hook 缺少会话环境，或继承错误的 HOME/PATH | 匹配的 hook 路由到本机，只转发指定上下文变量，并设置本机 HOME/PATH |
 | 临时 socket 与 Bash 任务输出对目录的需求不同 | `TMPDIR=/tmp` 配合 hybrid `/tmp`；`CLAUDE_CODE_TMPDIR` 使用两端可见的本机目录 |
-| SSH 直连不通时无法启动 | 启动前探测 SSH TCP 端口，不通时使用缓存的 Cloudflare Quick Tunnel 地址 |
-| Quick Tunnel 重启后域名变化 | 直连可用时，从远端日志刷新备用域名；刷新失败保留旧缓存 |
-| 公网备用通道读取大量全局 skill 文件较慢 | fallback profile 额外挂载只读 skill 视图，使用 needy 默认元数据缓存；更新后新建会话刷新 |
+| daemon 只监听远端 loopback TCP | 统一通过 SSH `-W` 转发，使用现有 SSH Key 和 needy credential 认证 |
 | Claude 内置子命令或 Feature 启动复制被错误转发 | `claude **` 和已知 Feature 内部复制命令显式留在 Actor |
 
-这里记录的是配置所针对的问题及其处理方式，当前仓库的验证范围见[安装检查](docs/INSTALL.md#8-检查安装)。
+这里记录的是配置所针对的问题及其处理方式，当前仓库的验证范围见[安装检查](docs/INSTALL.md#7-检查安装)。
 
 ## 怎么工作
 
 ```mermaid
 flowchart TB
     terminal[本机终端：任意项目目录] --> launcher[start.sh / start-zsh.sh]
-    launcher --> probe{SSH TCP 端口可达？}
-    probe -->|是| ssh[SSH 转发到远端 daemon]
-    probe -->|否| tunnel[缓存域名 + Cloudflare TCP]
+    launcher --> ssh[SSH -W 转发到远端 loopback TCP]
     ssh --> daemon[远端 needy daemon]
-    tunnel --> daemon
     daemon --> actor[远端 Linux Actor：Claude Code]
     actor -->|模型请求| network[远端网络出口]
     actor -->|开发命令 / 指定插件 hook| executor[本机 native executor]
@@ -91,16 +86,18 @@ needy-remote-update --bundle /path/to/verified-build
 
 更新器先在两端验证完整构建，再通过单个目录指针激活 native 和 guest，保留旧文件；它在 SSH 目标服务上检查 run，并临时卸载该 launchd job 完成更新，然后重新启动并确认实际运行的 executable。活跃 run 默认阻止更新；确实需要结束它们时显式传 `--stop-runs`。两台机器不能原子提交；若某一端提交失败，命令报错并保留备份，不自动回滚覆盖文件。
 
+所有连接统一使用 `transport.json` 中的 SSH 命令、目标和转发地址。SSH 连接失败时直接返回错误；不切换线路或重放协议请求。
+
 ## 仓库内容
 
 | 路径 | 用途 |
 | --- | --- |
-| `start.sh` | 启动 Claude，刷新备用地址并选择直连 / fallback profile |
+| `start.sh` | 使用主 profile 启动 Claude |
 | `start-zsh.sh` | 启动远端 Bash 调试入口 |
-| `control-connection.py` | 探测、刷新域名、建立协议字节流；不在连接失败后重放请求 |
+| `control-connection.py` | 通过 SSH `-W` 建立协议字节流，保留 SSH 的错误与退出码 |
 | `examples/` | 不含凭据的配置模板；安装时生成根目录的本机配置 |
 | `bin/` | 专用 needy 包装器和终端入口 |
-| `tests/test_control_connection.py` | 直连、备用、字节保持和缓存更新的行为测试 |
+| `tests/test_control_connection.py` | SSH 字节保持、参数传递和连接失败的行为测试 |
 | `docs/` | 安装过程、配置说明和故障排查 |
 
 运行测试：
@@ -114,9 +111,7 @@ python3 -m unittest discover -s tests -v
 - 本机仍需在线并运行启动它的客户端；这不是可以关掉电脑后继续操作本机项目的远端任务系统。
 - 当前模板使用 `macos-vz`。Linux 远端需要另选 Actor driver 并补齐对应依赖，不能原样使用。
 - 配置开启可写文件映射、广泛的本机根目录访问和 `--dangerously-skip-permissions`。本机 executor 使用当前用户权限；Actor 的隔离不覆盖路由到本机的命令。请在使用前检查模板中的 `host_fs`、`commands` 和 `actor.command`。
-- SSH TCP 端口探测成功不代表 SSH 认证和转发一定成功。建流后不自动切换线路，以免重复提交创建 run 等请求。
-- Quick Tunnel 是备用入口。域名变化而 SSH 又不可达时，无法自动发现新域名，需要手动更新缓存；优先考虑有稳定域名的长期方案。
-- 只读 skill 视图用于减少备用线路上的元数据请求；本仓库没有给出公网延迟或性能提升的量化承诺。
+- SSH 需要非交互认证和 TCP 转发权限。SSH 不可达或认证失败时，连接直接失败，不自动重放请求。
 
 真实 `config.yaml`、`.env`、`transport.json`、会话、缓存、备份和插件副本均不纳入版本控制。根目录采用默认忽略、显式允许源码的 `.gitignore`，避免误提交运行数据。
 
