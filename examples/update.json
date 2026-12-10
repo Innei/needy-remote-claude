@@ -1,0 +1,7 @@
+{
+  "local_install_dir": "~/.local/bin",
+  "remote_install_dir": "~/.local/bin",
+  "remote_launcher": "~/.local/bin/needy",
+  "remote_service_label": "dev.needy.control",
+  "remote_python": "/usr/bin/python3"
+}

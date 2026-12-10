@@ -57,6 +57,34 @@ needy-remote-bash
 
 Claude 参数会放到 needy 的 `--` 后透传。环境变量按“公共 `.env` → 当前项目 `.env`”合并，同名项由项目覆盖。`needy-remote-bash` 的额外参数属于 needy `run create`，可用 `--entry-command` 调整入口。
 
+### 共享 Claude 运行环境
+
+`needy-remote-claude` 按本机、远端连接、解析后的 profile、recipe 和镜像锁定复用常驻 VM。每次启动都创建独立 Claude 进程和终端，并单独传入项目目录、环境变量和参数。退出 Claude 不会停止 VM；多个 Claude 可以使用同一 guest 内的 Unix socket 或 loopback 服务。开发命令和插件 hook 继续按 profile 路由到本机，guest 与本机仍是不同的进程空间。
+
+需要包含 `run exec --actor` 和 `config profile fingerprint` 的 needy 构建。本项目保留原始 `claude.yaml` 及其镜像 lock，不会为复用切换镜像来源。
+
+```sh
+python3 ~/.config/needy-remote-claude/runtime.py status
+python3 ~/.config/needy-remote-claude/runtime.py stop
+```
+
+`stop` 会结束当前兼容环境及其中的会话；先退出其中的 Claude。配置或客户端构建改变后，新启动会选择新环境，已有环境不会被自动结束。
+
+### 同步更新本机与远端
+
+安装 `bin/needy-remote-update` 到 `~/.local/bin`，参照 `examples/update.json` 创建私有的根目录 `update.json`。自定义 launchd wrapper 需填写 `remote_launcher`，与远端 plist 的入口一致。
+
+```sh
+needy-remote-update --version latest
+needy-remote-update --version v0.0.44
+needy-remote-update --source /path/to/needy
+needy-remote-update --bundle /path/to/verified-build
+```
+
+`--source` 调用仓库的 `make release` 和 `make guest`，需要 Rust、Docker 和 Make。`--bundle` 目录包含 native `needy`、`needy-linux-aarch64` 和记录版本及两个 SHA256 的 `manifest.json`。release 模式使用已登录的 GitHub CLI 下载同一个版本，并校验发布包 checksum。缺少共享运行环境能力的旧构建会在安装前被拒绝，避免覆盖本机的复用功能。私有 `update.json` 可以设置 `source_dir`，使无参数命令重建该源码并同步安装；否则默认选择最新正式 release。
+
+更新器先在两端验证完整构建，再通过单个目录指针激活 native 和 guest，保留旧文件；它在 SSH 目标服务上检查 run，并临时卸载该 launchd job 完成更新，然后重新启动并确认实际运行的 executable。活跃 run 默认阻止更新；确实需要结束它们时显式传 `--stop-runs`。两台机器不能原子提交；若某一端提交失败，命令报错并保留备份，不自动回滚覆盖文件。
+
 ## 仓库内容
 
 | 路径 | 用途 |

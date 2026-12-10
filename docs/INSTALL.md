@@ -124,6 +124,7 @@ mkdir -p "$HOME/.local/bin" "$HOME/.local/share/needy-remote-claude"
 install -m 0700 bin/needy-client "$HOME/.local/share/needy-remote-claude/needy"
 install -m 0700 bin/needy-remote-claude "$HOME/.local/bin/needy-remote-claude"
 install -m 0700 bin/needy-remote-bash "$HOME/.local/bin/needy-remote-bash"
+install -m 0700 bin/needy-remote-update "$HOME/.local/bin/needy-remote-update"
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
@@ -143,6 +144,8 @@ export PATH="$HOME/.local/bin:$PATH"
 - 指向 `~/.agents/skills` 等目录的 symlink，在 Actor 视角下是否仍可解析。
 
 两个挂载入口分别覆盖本机绝对路径和 Actor 的 `~/.claude`；它们不能自动修复任意旧路径。已有个性化 `settings.json`、CLAUDE.md 和插件缓存不随此仓库发布。
+
+共享 Claude 入口需要包含 `run exec --actor` 和 `config profile fingerprint` 的 Needy 构建；上面的 0.0.37 基线不包含这些能力。首次使用共享入口前，先按 README 的源码或 bundle 更新方式把本机和远端同步到兼容构建。
 
 ## 6. 配对本机和远端 daemon
 

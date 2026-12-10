@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""Reuse one compatible remote Claude environment across local terminals."""
+
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+
+class Runtime:
+    def __init__(self):
+        home = Path.home()
+        self.config = Path(os.environ.get('NEEDY_REMOTE_CLAUDE_CONFIG_DIR', Path(__file__).resolve().parent))
+        self.client = os.environ.get('NEEDY_REMOTE_CLAUDE_CLIENT', str(home / '.local/share/needy-remote-claude/needy'))
+        self.directory = Path(os.environ.get('NEEDY_REMOTE_CLAUDE_RUNTIME_DIR', home / '.local/share/needy-remote-claude/runtime'))
+        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        digest = hashlib.sha256()
+        # cwd and project .env are deliberately excluded: they belong to each
+        # Claude process. Hash config bytes, never log credentials or env values.
+        for value in [str(home), str(os.getuid()), os.uname().nodename, self.client]:
+            digest.update(value.encode() + b'\0')
+        for path in [Path(__file__), self.config / 'config.yaml', self.config / 'transport.json']:
+            digest.update(str(path).encode() + b'\0' + path.read_bytes() + b'\0')
+        digest.update(self.command('config', 'profile', 'fingerprint', str(self.config / 'claude.yaml')).encode())
+        binary = Path(self.client) if 'NEEDY_REMOTE_CLAUDE_CLIENT' in os.environ else home / '.local/bin/needy'
+        for executable in [binary, binary.with_name('needy-linux-aarch64')]:
+            if executable.exists():
+                stat = executable.stat()
+                digest.update(str(executable.resolve()).encode())
+                digest.update(f'{stat.st_size}:{stat.st_mtime_ns}'.encode())
+        self.name = 'claude-shared-' + digest.hexdigest()[:24]
+        self.profile = self.config / 'claude.yaml'
+
+    def command(self, *args):
+        result = subprocess.run([self.client, *args], text=True, stdout=subprocess.PIPE, check=True)
+        return result.stdout.strip()
+
+    def live_run(self):
+        runs = json.loads(self.command('run', 'ls', '-o', 'json'))
+        matches = [run for run in runs if run['name'] == self.name
+                   and run['state'] in ('creating', 'running')
+                   and not any(executor.get('lost') for executor in run.get('executors', []))]
+        if len(matches) > 1:
+            raise RuntimeError('multiple matching shared environments; inspect needy run ls before starting another')
+        return matches[0] if matches else None
+
+    def ensure(self):
+        run = self.live_run()
+        if run:
+            return run['id']
+        # Use the original profile path so its inline image lock stays effective.
+        # The entry program is launched by guest init, outside capture routing.
+        print('needy: creating shared Claude environment', file=sys.stderr)
+        ident = self.command('run', 'create', '-t', '-f', str(self.profile),
+                             '--name', self.name,
+                             '--workspace', str(Path.home()),
+                             '--workspace-from', 'executor:local:' + str(Path.home()),
+                             '--workspace-writable', '--env-file', os.devnull,
+                             '--entry-command', '/bin/sleep 2147483647')
+        if not ident or any(char.isspace() for char in ident):
+            raise RuntimeError('create returned an invalid run ID; inspect needy run ls (creation was not retried)')
+        return ident
+
+    def run(self, action, arguments):
+        lock_path = self.directory / (self.name + '.lock')
+        descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        with os.fdopen(descriptor, 'w') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if action == 'status':
+                print(json.dumps(self.live_run(), ensure_ascii=False))
+                return 0
+            if action == 'stop':
+                run = self.live_run()
+                if run:
+                    self.command('run', 'stop', run['id'])
+                return 0
+            ident = self.ensure()
+        # The lock covers environment creation only; sessions must run in parallel.
+        cwd = Path.cwd()
+        logical = os.environ.get('PWD')
+        if logical and Path(logical).is_absolute():
+            try:
+                if os.path.samefile(logical, cwd):
+                    cwd = Path(logical)
+            except OSError:
+                pass
+        command = [self.client, 'run', 'exec', ident, '--actor',
+                   '-t' if sys.stdin.isatty() else '-T', '--cwd', str(cwd),
+                   '--env-file', str(self.config / '.env')]
+        if cwd != self.config and (cwd / '.env').exists():
+            command.extend(['--env-file', str(cwd / '.env')])
+        command.extend(['--', 'claude', '--dangerously-skip-permissions', *arguments])
+        # Replacing the launcher preserves signals, PTY input, and Claude's exit
+        # status. No trap stops the VM when this one client disconnects.
+        os.execvpe(self.client, command, os.environ)
+
+
+def main():
+    if len(sys.argv) < 2 or sys.argv[1] not in ('start', 'status', 'stop'):
+        raise SystemExit('usage: runtime.py start [-- CLAUDE_ARGS...] | status | stop')
+    arguments = sys.argv[2:]
+    if arguments[:1] == ['--']:
+        arguments = arguments[1:]
+    directory = Path(os.environ.get('NEEDY_REMOTE_CLAUDE_RUNTIME_DIR', Path.home() / '.local/share/needy-remote-claude/runtime'))
+    directory.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # Updates take this lock exclusively. Starting a session takes a shared
+    # lock before fingerprinting the binaries and creating its environment.
+    with (directory.parent / 'update.lock').open('w') as update:
+        fcntl.flock(update, fcntl.LOCK_SH)
+        return Runtime().run(sys.argv[1], arguments)
+
+
+if __name__ == '__main__':
+    try:
+        raise SystemExit(main())
+    except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
+        print('needy: shared environment failed: ' + str(error), file=sys.stderr)
+        raise SystemExit(1)
