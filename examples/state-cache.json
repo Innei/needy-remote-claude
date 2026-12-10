@@ -1,0 +1,7 @@
+{
+  "mode": "writeback",
+  "interval_seconds": 2,
+  "pass_through": ["plugins", "projects", "file-history", "skills"],
+  "remote_python": "/usr/bin/python3",
+  "timeout_seconds": 60
+}

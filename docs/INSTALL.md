@@ -124,8 +124,11 @@ mkdir -p "$HOME/.local/bin" "$HOME/.local/share/needy-remote-claude"
 install -m 0700 bin/needy-client "$HOME/.local/share/needy-remote-claude/needy"
 install -m 0700 bin/needy-remote-claude "$HOME/.local/bin/needy-remote-claude"
 install -m 0700 bin/needy-remote-bash "$HOME/.local/bin/needy-remote-bash"
+install -m 0700 bin/needy-remote-update "$HOME/.local/bin/needy-remote-update"
 export PATH="$HOME/.local/bin:$PATH"
 ```
+
+共享 Claude 入口需要包含 `run exec --actor` 和 `config profile fingerprint` 的 Needy 构建；上面的 0.0.37 基线不包含这些能力。首次使用共享入口前，先按 README 的源码或 bundle 更新方式把本机和远端同步到兼容构建。
 
 将 `~/.local/bin` 加入日常 shell 的 PATH。包装器会指定独立 `config.yaml`，并把 `NEEDY_CACHE_DIR` 放到专用数据目录，不影响其他 needy 配置。
 

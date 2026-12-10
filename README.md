@@ -57,6 +57,40 @@ needy-remote-bash
 
 Claude 参数会放到 needy 的 `--` 后透传。环境变量按“公共 `.env` → 当前项目 `.env`”合并，同名项由项目覆盖。`needy-remote-bash` 的额外参数属于 needy `run create`，可用 `--entry-command` 调整入口。
 
+### 共享 Claude 运行环境
+
+`needy-remote-claude` 按本机、远端连接、解析后的 profile、recipe 和镜像锁定复用常驻 VM。每次启动都创建独立 Claude 进程和终端，并单独传入项目目录、环境变量和参数。退出 Claude 不会停止 VM；多个 Claude 可以使用同一 guest 内的 Unix socket 或 loopback 服务。开发命令和插件 hook 继续按 profile 路由到本机，guest 与本机仍是不同的进程空间。
+
+需要包含 `run exec --actor` 和 `config profile fingerprint` 的 needy 构建。本项目保留原始 `claude.yaml` 及其镜像 lock，不会为复用切换镜像来源。
+
+```sh
+python3 ~/.config/needy-remote-claude/runtime.py status
+python3 ~/.config/needy-remote-claude/runtime.py stop
+```
+
+`stop` 会结束当前兼容环境及其中的会话；先退出其中的 Claude。配置或客户端构建改变后，新启动会选择新环境，已有环境不会被自动结束。
+
+### 启动进度与 Needy 诊断日志
+
+普通启动默认在 stderr 显示当前阶段：等待更新锁、读取配置和 profile、等待创建锁、查询或创建共享 VM、连接控制端、请求独立进程、等待远端启动确认及首段输出。某个阶段超过 5 秒会持续显示该阶段的等待耗时，收到进程输出后停止进度提示。
+
+需要详细诊断时，使用 `needy-remote-claude --needy-verbose`；入口会把 Needy 的 `-vv` 用于各次查询和执行，并记录阶段耗时。`--needy-verbose` 由入口消费，其余参数继续透传。进度不输出 `.env` 的内容，状态命令的 JSON 和进程 stdout 保持原样。
+
+### 同步更新本机与远端
+
+安装 `bin/needy-remote-update` 到 `~/.local/bin`，参照 `examples/update.json` 创建私有的根目录 `update.json`。自定义 launchd wrapper 需填写 `remote_launcher`，与远端 plist 的入口一致。
+
+```sh
+needy-remote-update --version latest
+needy-remote-update --version v0.0.44
+needy-remote-update --source /path/to/needy
+needy-remote-update --bundle /path/to/verified-build
+```
+
+`--source` 调用仓库的 `make release` 和 `make guest`，需要 Rust、Docker 和 Make。`--bundle` 目录包含 native `needy`、`needy-linux-aarch64` 和记录版本及两个 SHA256 的 `manifest.json`。release 模式使用已登录的 GitHub CLI 下载同一个版本，并校验发布包 checksum。缺少共享运行环境能力的旧构建会在安装前被拒绝，避免覆盖本机的复用功能。私有 `update.json` 可以设置 `source_dir`，使无参数命令重建该源码并同步安装；否则默认选择最新正式 release。
+
+更新器先在两端验证完整构建，再通过单个目录指针激活 native 和 guest，保留旧文件；它在 SSH 目标服务上检查 run，并临时卸载该 launchd job 完成更新，然后重新启动并确认实际运行的 executable。活跃 run 默认阻止更新；确实需要结束它们时显式传 `--stop-runs`。两台机器不能原子提交；若某一端提交失败，命令报错并保留备份，不自动回滚覆盖文件。
+
 ## 仓库内容
 
 | 路径 | 用途 |
@@ -87,3 +121,9 @@ python3 -m unittest discover -s tests -v
 真实 `config.yaml`、`.env`、`transport.json`、会话、缓存、备份和插件副本均不纳入版本控制。根目录采用默认忽略、显式允许源码的 `.gitignore`，避免误提交运行数据。
 
 上游安装与平台说明：[Installation](https://github.com/needy-dev/needy/blob/main/docs/guides/installation.md)、[Multi-machine](https://github.com/needy-dev/needy/blob/main/docs/guides/multi-machine.md)。
+
+## 可选的 Claude 状态缓存
+
+频繁保存配置时，可以启用远端持久化目录和后台批量回写，减少每次加锁、同步和改名跨网访问本机的等待。新建 `state-cache.json` 并设置 `"mode": "writeback"` 即可使用；不配置时沿用原实时挂载。项目文件继续实时共享，默认也让插件和历史会话等大目录继续使用原挂载。
+
+配置模板见 [examples/state-cache.json](examples/state-cache.json)，启停、同步状态、冲突处理和恢复说明见 [docs/STATE_CACHE.md](docs/STATE_CACHE.md)。
