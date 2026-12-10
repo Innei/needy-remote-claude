@@ -11,6 +11,10 @@ import sys
 import threading
 import time
 
+import state_cache
+
+UNQUERIED = object()
+
 
 class Phase:
     """Plain stderr feedback, including while a blocking lock or RPC waits."""
@@ -54,6 +58,14 @@ class Runtime:
         self.client = os.environ.get('NEEDY_REMOTE_CLAUDE_CLIENT', str(home / '.local/share/needy-remote-claude/needy'))
         self.directory = Path(os.environ.get('NEEDY_REMOTE_CLAUDE_RUNTIME_DIR', home / '.local/share/needy-remote-claude/runtime'))
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.cache = state_cache.load(self.config, self.directory)
+        self.profile = self.config / 'claude.yaml'
+        if self.cache is not None:
+            with Phase('Preparing remote state-cache profile', progress, verbose):
+                resolved = json.loads(self.command('config', 'profile', 'show', str(self.profile), '--resolved', '-o', 'json'))
+                self.profile = state_cache.derive_profile(
+                    self.profile, resolved, self.cache.local, self.cache.remote,
+                    self.cache.directory, self.cache.passthrough)
         digest = hashlib.sha256()
         # cwd and project .env are deliberately excluded: they belong to each
         # Claude process. Hash config bytes, never log credentials or env values.
@@ -62,7 +74,9 @@ class Runtime:
         with Phase('Reading local connection and runtime configuration', self.progress, self.verbose):
             for path in [Path(__file__), self.config / 'config.yaml', self.config / 'transport.json']:
                 digest.update(str(path).encode() + b'\0' + path.read_bytes() + b'\0')
-        digest.update(self.command('config', 'profile', 'fingerprint', str(self.config / 'claude.yaml')).encode())
+        digest.update(self.command('config', 'profile', 'fingerprint', str(self.profile)).encode())
+        if self.cache is not None:
+            digest.update(Path(state_cache.__file__).read_bytes())
         binary = Path(self.client) if 'NEEDY_REMOTE_CLAUDE_CLIENT' in os.environ else home / '.local/bin/needy'
         for executable in [binary, binary.with_name('needy-linux-aarch64')]:
             if executable.exists():
@@ -70,7 +84,6 @@ class Runtime:
                 digest.update(str(executable.resolve()).encode())
                 digest.update(f'{stat.st_size}:{stat.st_mtime_ns}'.encode())
         self.name = 'claude-shared-' + digest.hexdigest()[:24]
-        self.profile = self.config / 'claude.yaml'
 
     def command(self, *args):
         label = {
@@ -93,8 +106,9 @@ class Runtime:
             raise RuntimeError('multiple matching shared environments; inspect needy run ls before starting another')
         return matches[0] if matches else None
 
-    def ensure(self):
-        run = self.live_run()
+    def ensure(self, run=UNQUERIED):
+        if run is UNQUERIED:
+            run = self.live_run()
         if run:
             if self.progress:
                 print('needy: Reusing shared environment ' + run['id'], file=sys.stderr, flush=True)
@@ -123,9 +137,30 @@ class Runtime:
             if action == 'stop':
                 run = self.live_run()
                 if run:
+                    if self.cache is not None:
+                        with Phase('Flushing cached Claude state before stopping', self.progress, self.verbose):
+                            self.cache.prepare()
                     self.command('run', 'stop', run['id'])
                 return 0
-            ident = self.ensure()
+            if self.cache is not None:
+                failures = []
+                def prepare():
+                    try:
+                        with Phase('Synchronizing Claude state with the remote cache', self.progress, self.verbose):
+                            self.cache.prepare()
+                    except Exception as error:
+                        failures.append(error)
+                preparing = threading.Thread(target=prepare)
+                preparing.start()
+                try:
+                    candidate = self.live_run()
+                finally:
+                    preparing.join()
+                if failures:
+                    raise failures[0]
+                ident = self.ensure(candidate)
+            else:
+                ident = self.ensure()
         # The lock covers environment creation only; sessions must run in parallel.
         cwd = Path.cwd()
         logical = os.environ.get('PWD')
@@ -145,6 +180,10 @@ class Runtime:
         # status. No trap stops the VM when this one client disconnects.
         print('needy: Opening independent actor process in ' + ident, file=sys.stderr, flush=True)
         environment = dict(os.environ, NEEDY_STARTUP_PROGRESS='1')
+        if self.cache is not None:
+            update = getattr(self, 'update_lock', None)
+            release = (lambda: fcntl.flock(update, fcntl.LOCK_UN)) if update is not None else None
+            return self.cache.execute(command, environment, on_started=release)
         os.execvpe(self.client, command, environment)
 
 
@@ -168,6 +207,7 @@ def main():
         with Phase('Waiting for Needy update lock', progress, verbose):
             fcntl.flock(update, fcntl.LOCK_SH)
         runtime = Runtime(progress, verbose)
+        runtime.update_lock = update
         return runtime.run(sys.argv[1], arguments)
 
 

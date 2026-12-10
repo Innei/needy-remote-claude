@@ -13,11 +13,13 @@
 !/control-connection.py
 !/runtime.py
 !/update.py
+!/state_cache.py
 !/tests/
 /tests/*
 !/tests/test_control_connection.py
 !/tests/test_runtime.py
 !/tests/test_update.py
+!/tests/test_state_cache.py
 
 # Runtime artifacts are never source, including inside allowed directories.
 **/__pycache__/

@@ -24,7 +24,10 @@ with (root/'fake.lock').open('w') as lock:
  if args[:3]==['config','profile','fingerprint']:
   import hashlib
   path=Path(args[3]);print(hashlib.sha256(path.read_bytes()).hexdigest())
+ elif args[:3]==['config','profile','show']:
+  print((root/'resolved.json').read_text())
  elif args[:2]==['run','ls']:
+  (root/'query-started').touch()
   if (root/'delay-list').exists(): time.sleep(.5)
   print(json.dumps(runs))
  elif args[:2]==['run','create']:
@@ -32,7 +35,7 @@ with (root/'fake.lock').open('w') as lock:
    print('create failed',file=sys.stderr);sys.exit(9)
   time.sleep(.1)
   ident='run-'+str(len(runs)+1)
-  runs.append(dict(id=ident,name=args[args.index('--name')+1],state='running',tty=True,executors=[]))
+  runs.append(dict(id=ident,name=args[args.index('--name')+1],state='running',tty=True,executors=[],profile=args[args.index('-f')+1]))
   db.write_text(json.dumps(runs));print(ident)
  elif args[:2]==['run','stop']:
   for run in runs:
@@ -40,6 +43,18 @@ with (root/'fake.lock').open('w') as lock:
   db.write_text(json.dumps(runs))
  elif args[:2]==['run','exec']:
   if '--actor' not in args: sys.exit(33)
+  if 'save-cached' in args or 'save-conflict' in args:
+   selected=next(r for r in runs if r['id']==args[2])
+   generated=json.loads(Path(selected['profile']).read_text())
+   prefix='executor:needy_state_cache:'
+   remote=Path(next(m['from'][len(prefix):] for m in generated['files'].values() if m['from'].startswith(prefix)))
+   (remote/'.claude.json').write_text('{"value":1}')
+   if 'save-conflict' in args: (root/'config/claude/.claude.json').write_text('{"value":2}')
+   if 'wait-cached' in args:
+    print('remote update ready',flush=True);time.sleep(1.5)
+   if 'exit-sigterm' in args:
+    import signal
+    os.kill(os.getpid(),signal.SIGTERM)
   sys.exit(7 if 'exit-seven' in args else 0)
  else: sys.exit(34)
 '''
@@ -218,6 +233,86 @@ class RuntimeTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertRegex(result.stderr.lower(), r'creat[^\n]*failed')
         self.assertEqual(len(self.calls('create')), 1)
+
+    def enable_cache(self):
+        local = self.config / 'claude'
+        local.mkdir()
+        (local / '.claude.json').write_text('{"value":0}')
+        fake_ssh = self.root / 'ssh'
+        fake_ssh.write_text('#!/usr/bin/env python3\nimport os,shlex,sys\nargs=shlex.split(sys.argv[-1]);os.execv(args[0],args)\n')
+        fake_ssh.chmod(0o700)
+        (self.config / 'transport.json').write_text(json.dumps({'ssh':[str(fake_ssh)], 'destination':'example.com'}))
+        (self.config / 'state-cache.json').write_text(json.dumps({
+            'mode':'writeback', 'remote_directory':str(self.root / 'remote-cache'),
+            'remote_python':sys.executable, 'interval_seconds':.25, 'pass_through':[],
+        }))
+        (self.root / 'resolved.json').write_text(json.dumps({'files':{
+            'claude':{'mode':'mount','from':'executor:local:'+str(local),'to':'actor:~/.claude/','writable':True},
+        }}))
+        return local
+
+    def test_cached_launch_flushes_remote_state_and_uses_an_inherited_profile(self):
+        local = self.enable_cache()
+        result = self.run_cli('start','--','save-cached')
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual(json.loads((local/'.claude.json').read_text()),{'value':1})
+        created = self.calls('create')[0]
+        profile = Path(created[created.index('-f')+1])
+        self.assertEqual(json.loads(profile.read_text())['extends'],str(self.config/'claude.yaml'))
+        self.assertEqual(self.calls('stop'),[])
+
+    def test_cached_launch_keeps_the_claude_exit_code(self):
+        self.enable_cache()
+        result = self.run_cli('start','--','exit-seven')
+        self.assertEqual(result.returncode,7,result.stderr)
+
+    def test_cached_launch_syncs_while_the_claude_process_is_running(self):
+        import select
+        local = self.enable_cache()
+        command,kwargs=self.command('start','--','save-cached','wait-cached')
+        process=subprocess.Popen(command,**kwargs)
+        try:
+            deadline=time.monotonic()+5
+            while time.monotonic()<deadline:
+                if json.loads((local/'.claude.json').read_text())=={'value':1}:
+                    self.assertIsNone(process.poll())
+                    break
+                time.sleep(.03)
+            else:self.fail('background state synchronization did not happen')
+            stdout,stderr=process.communicate(timeout=10)
+            self.assertEqual(process.returncode,0,stderr)
+        finally:
+            if process.poll() is None:process.terminate()
+            process.communicate(timeout=5)
+
+    def test_cached_launch_returns_pending_status_without_overwriting_a_conflict(self):
+        local=self.enable_cache()
+        result=self.run_cli('start','--','save-conflict')
+        self.assertEqual(result.returncode,75,result.stderr)
+        self.assertEqual(json.loads((local/'.claude.json').read_text()),{'value':2})
+        self.assertEqual(json.loads((self.root/'remote-cache/.claude.json').read_text()),{'value':1})
+        self.assertIn('retained',result.stderr)
+
+    def test_cached_connection_preparation_does_not_block_the_independent_run_query(self):
+        self.enable_cache()
+        ssh=self.root/'ssh'
+        ssh.write_text('''#!/usr/bin/env python3
+import os,shlex,sys,time
+from pathlib import Path
+root=Path(os.environ['FAKE_ROOT'])
+deadline=time.monotonic()+2
+while not (root/'query-started').exists():
+ if time.monotonic()>deadline:sys.exit(88)
+ time.sleep(.01)
+args=shlex.split(sys.argv[-1]);os.execv(args[0],args)
+''')
+        result=self.run_cli('start','--')
+        self.assertEqual(result.returncode,0,result.stderr)
+
+    def test_cached_launch_preserves_signal_exit_when_a_final_sync_has_a_conflict(self):
+        self.enable_cache()
+        result=self.run_cli('start','--','save-conflict','exit-sigterm')
+        self.assertEqual(result.returncode,143,result.stderr)
 
 
 if __name__ == '__main__':

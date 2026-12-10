@@ -121,3 +121,9 @@ python3 -m unittest discover -s tests -v
 真实 `config.yaml`、`.env`、`transport.json`、会话、缓存、备份和插件副本均不纳入版本控制。根目录采用默认忽略、显式允许源码的 `.gitignore`，避免误提交运行数据。
 
 上游安装与平台说明：[Installation](https://github.com/needy-dev/needy/blob/main/docs/guides/installation.md)、[Multi-machine](https://github.com/needy-dev/needy/blob/main/docs/guides/multi-machine.md)。
+
+## 可选的 Claude 状态缓存
+
+频繁保存配置时，可以启用远端持久化目录和后台批量回写，减少每次加锁、同步和改名跨网访问本机的等待。新建 `state-cache.json` 并设置 `"mode": "writeback"` 即可使用；不配置时沿用原实时挂载。项目文件继续实时共享，默认也让插件和历史会话等大目录继续使用原挂载。
+
+配置模板见 [examples/state-cache.json](examples/state-cache.json)，启停、同步状态、冲突处理和恢复说明见 [docs/STATE_CACHE.md](docs/STATE_CACHE.md)。
