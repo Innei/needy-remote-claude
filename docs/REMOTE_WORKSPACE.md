@@ -13,7 +13,7 @@ flowchart TB
 
 入口定位 Git 根目录，把 cwd 的子目录关系保留在 `/workspace/<project-key>/` 下。非 Git 目录作为独立项目。直接从 HOME 或 `/` 启动只进入 `/workspace`，避免递归复制整个用户目录或磁盘。
 
-首次导入保留普通文件、符号链接、Git 分支和历史，包括未提交、未跟踪和被 Git 忽略的用户文件。每个文件校验 SHA256，传输期间本机文件有变化则报错并放弃激活。依赖和构建目录 `.git`、`node_modules`、`target`、`.venv`、`venv`、`__pycache__` 与 `.DS_Store` 不传输；Git 历史单独用 bundle 导入。`.artideck/.state` 属于本机服务状态，不复制。本配置仓库的 `claude/` 通过专门的状态迁移处理，不混入项目副本。
+首次导入保留普通文件、符号链接、Git 分支和历史，包括未提交、未跟踪和被 Git 忽略的用户文件。每个文件校验 SHA256，传输期间本机文件有变化则报错并放弃激活。依赖和构建目录 `.git`、`node_modules`、`target`、`.venv`、`venv`、`__pycache__` 与 `.DS_Store` 不传输；Git 历史单独用 bundle 导入。`.artideck/.state` 属于本机服务状态，不复制。本配置仓库额外排除托管状态目录 `claude`、`backups`、`cache`、`config`、`profiles`、`state` 与生成的配置缓存；Claude 状态通过专门的迁移处理。
 
 远端导入成功后，本机和远端各自的修改保留，后续启动不再把本机文件覆盖到远端。即使本机导入记录丢失，也会检查远端记录。远端目标已存在却没有导入记录时直接报错，保留现有内容。暂存和未暂存的区别不迁移，工作区内容保留；依赖需要在 Linux 环境重新安装。
 

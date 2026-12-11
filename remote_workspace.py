@@ -117,13 +117,16 @@ class RemoteProjects:
         # Exclude generated platform dependencies explicitly instead of
         # dropping everything outside Git's index.
         excluded = {'.git', 'node_modules', 'target', '.venv', 'venv', '__pycache__', '.DS_Store'}
+        managed = {'claude', 'backups', 'cache', 'config', 'profiles', 'state'}
         for directory, dirs, names in os.walk(root, followlinks=False):
             base = Path(directory)
             dirs[:] = [name for name in dirs if name not in excluded
-                       and not (base == self.config and name == 'claude')
+                       and not (base == self.config and name in managed)
                        and not (base.name == '.artideck' and name == '.state')]
             for name in dirs[:] + names:
                 file = base / name
+                if base == self.config and (name.startswith('.needy-cached-') or name == '.claude.json'):
+                    continue
                 if name not in excluded and (file.is_file() or file.is_symlink()):
                     yield str(file.relative_to(root))
 

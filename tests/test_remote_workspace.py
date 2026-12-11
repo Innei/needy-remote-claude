@@ -109,6 +109,15 @@ class RemoteWorkspaceTests(unittest.TestCase):
             self.assertEqual(manager.prepare(self.project), '/workspace')
         self.assertFalse(self.remote.exists())
 
+    def test_launcher_project_does_not_copy_managed_state_backups(self):
+        backup = self.config / 'backups/old-state/plugins'
+        backup.mkdir(parents=True)
+        (backup / 'native-hook').write_bytes(b'old platform executable')
+        (self.config / 'runtime.py').write_text('# launcher source\n')
+        _, target = self.prepare(self.config)
+        self.assertEqual((target / 'runtime.py').read_text(), '# launcher source\n')
+        self.assertFalse((target / 'backups').exists())
+
 
 if __name__ == '__main__':
     unittest.main()
