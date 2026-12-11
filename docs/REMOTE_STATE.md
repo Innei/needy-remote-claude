@@ -23,6 +23,7 @@ flowchart TB
 - 远端 `runtime/` 映射到 `/opt/needy-runtime`，`cache/` 映射到 Actor `~/.cache`，`artideck/` 映射到 Actor `~/.artideck`。来源均为远端 `~/.local/share/needy-remote-claude/remote-linux/`。
 - `TMPDIR=/tmp` 保留 Actor 原生临时目录；`CLAUDE_CODE_TMPDIR` 指向本机 HOME 挂载中的共享目录，供路由到本机的 Bash 返回任务输出和 cwd。
 - 开发命令按模板中的命令名路由到本机，并设置本机 HOME、USER 和 PATH。插件路径、插件 shell 命令、运行时路径中的命令留在 Linux Actor。新增开发工具时检查并扩展匹配规则。
+- 插件 shell 规则同时覆盖 `sh -c 'script args'` 和 `sh script args`。后者是无 shebang 的 `run-hook.cmd` 触发 shell fallback 后的形式；只匹配最后一个参数会误把它交给本机，报脚本不存在。
 - 不设置 `default_executor` 或 `match: '**'`。捕获所有 exec 会在旧 guest 中破坏无 shebang 的 `run-hook.cmd` 所需的 shell fallback。未匹配命令默认留在 Actor。
 
 迁移现有状态时，保留原状态目录备份，再修正插件注册 JSON 中的绝对安装路径。Linux 插件目录不能继续登记本机的 macOS 路径。不要复制本机原生 hook 或本机 `node_modules` 到 Actor。开关不会自动搬迁状态、安装工具或重写配置。

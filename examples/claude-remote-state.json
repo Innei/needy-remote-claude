@@ -92,6 +92,16 @@
       "final": true
     },
     {
+      "match": "{sh,bash,zsh} {script} **",
+      "when": {
+        "captures": {
+          "script": "**CLAUDE_PLUGIN_ROOT**"
+        }
+      },
+      "to": "actor",
+      "final": true
+    },
+    {
       "match": "{node,bun} {script} **",
       "when": {
         "captures": {
@@ -112,6 +122,16 @@
       "final": true
     },
     {
+      "match": "{sh,bash,zsh} {script} **",
+      "when": {
+        "captures": {
+          "script": "**/home/agent/.claude/**"
+        }
+      },
+      "to": "actor",
+      "final": true
+    },
+    {
       "match": "{node,bun} {script} **",
       "when": {
         "captures": {
@@ -132,6 +152,16 @@
       "final": true
     },
     {
+      "match": "{sh,bash,zsh} {script} **",
+      "when": {
+        "captures": {
+          "script": "**/.claude/plugins/**"
+        }
+      },
+      "to": "actor",
+      "final": true
+    },
+    {
       "match": "{node,bun} {script} **",
       "when": {
         "captures": {
@@ -152,6 +182,16 @@
       "final": true
     },
     {
+      "match": "{sh,bash,zsh} {script} **",
+      "when": {
+        "captures": {
+          "script": "**/.cache/ryugi/**"
+        }
+      },
+      "to": "actor",
+      "final": true
+    },
+    {
       "match": "{node,bun} {script} **",
       "when": {
         "captures": {
@@ -172,6 +212,16 @@
       "final": true
     },
     {
+      "match": "{sh,bash,zsh} {script} **",
+      "when": {
+        "captures": {
+          "script": "**/.artideck/**"
+        }
+      },
+      "to": "actor",
+      "final": true
+    },
+    {
       "match": "{node,bun} {script} **",
       "when": {
         "captures": {
@@ -183,6 +233,16 @@
     },
     {
       "match": "{sh,bash,zsh} ** {script}",
+      "when": {
+        "captures": {
+          "script": "**/opt/needy-runtime/**"
+        }
+      },
+      "to": "actor",
+      "final": true
+    },
+    {
+      "match": "{sh,bash,zsh} {script} **",
       "when": {
         "captures": {
           "script": "**/opt/needy-runtime/**"
