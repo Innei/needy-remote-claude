@@ -26,7 +26,7 @@ flowchart TB
 - `host_fs: false`；删除 client runner 和本机目录映射。
 - `executors.remote_state.driver: native`，不设置 `runner.client`。它使用 daemon 所在远端 Mac 的文件服务。
 - Actor workspace `/workspace` 来自 `executor:remote_state:~/.local/share/needy-remote-claude/remote-linux/projects/`，可写。
-- 开发命令统一路由到 Actor：`match: '**', to: actor, final: true`，`unknown: actor`。
+- 设置 `commands: []`、`unknown: actor`，删除 `default_executor`。所有命令自然留在 Linux Actor，无需拦截并往返控制端。`match: '**', to: actor` 仍会捕获每次 exec，旧 guest 的 proxy 会破坏无 shebang 脚本的 shell fallback，导致 adeck 的跨平台 `run-hook.cmd` 报 `Exec format error`；没有本机命令路由时不应开启这种通配捕获。
 - 将远端 `claude/` 同时映射到 Actor 的 `~/.claude/` 和原 `CLAUDE_CONFIG_DIR` 绝对路径，保留插件登记路径；移除原本机 plugins、skills 子挂载。
 - `runtime/` 映射到 `/opt/needy-runtime/`，`cache/` 映射到 `~/.cache/`，`artideck/` 映射到 `~/.artideck/`。以上源目录全部位于远端 `remote-linux/`。
 - `TMPDIR=/tmp`、`CLAUDE_CODE_TMPDIR=/tmp/claude`；不再经本机共享任务输出。独立 Claude 进程使用自己的默认 messaging socket。
