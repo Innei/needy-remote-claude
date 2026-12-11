@@ -32,6 +32,7 @@ class ControlConnectionTests(unittest.TestCase):
             'ssh': [sys.executable, str(stub)],
             'destination': 'user@example.com',
             'forward': '127.0.0.1:7400',
+            'ssh_multiplex': False,
         }))
         self.calls = self.root / 'ssh-call.jsonl'
         self.environment = dict(os.environ, SSH_CALL=str(self.calls))

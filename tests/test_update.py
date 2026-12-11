@@ -19,7 +19,10 @@ class UpdateTests(unittest.TestCase):
         self.root = Path(self.temp.name).resolve()
         self.bundle = self.root / 'bundle'
         self.bundle.mkdir()
-        (self.bundle / 'needy').write_text('#!/bin/sh\nif [ "$1" = --version ]; then echo "needy 0.0.44"; else echo --actor fingerprint; fi\n')
+        (self.bundle / 'needy').write_text(
+            '#!/bin/sh\nif [ "$1" = --version ]; then echo "needy 0.0.44"; '
+            'elif [ "$1" = proxy-command ]; then echo --socket --idle-secs; '
+            'else echo --actor fingerprint; fi\n')
         (self.bundle / 'needy').chmod(0o755)
         (self.bundle / 'needy-linux-aarch64').write_bytes(b'\x7fELFguest-fixture')
         self.manifest()
@@ -41,6 +44,17 @@ class UpdateTests(unittest.TestCase):
         data['version'] = '0.0.45'
         (self.bundle / 'manifest.json').write_text(json.dumps(data))
         with self.assertRaisesRegex(ValueError, 'version'):
+            update.validate_bundle(self.bundle)
+
+    def test_actor_build_without_connection_multiplexing_is_rejected(self):
+        binary = self.bundle / 'needy'
+        binary.write_text(
+            '#!/bin/sh\n'
+            'if [ "$1" = --version ]; then echo "needy 0.0.44"; '
+            'elif [ "$1" = proxy-command ]; then exit 2; '
+            'else echo --actor fingerprint; fi\n')
+        self.manifest()
+        with self.assertRaisesRegex(ValueError, 'multiplex'):
             update.validate_bundle(self.bundle)
 
     def test_install_keeps_a_backup_and_verifies_installed_bytes(self):

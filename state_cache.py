@@ -662,6 +662,10 @@ def derive_profile(source, resolved, local, remote, directory, passthrough=()):
 
 class Manager:
     def __init__(self, config, runtime, settings):
+        # The agent runs this file's source remotely without local helper
+        # modules. Only the initiating machine constructs an SSH connection.
+        import ssh_transport
+
         self.config = Path(config).expanduser().resolve()
         self.settings = settings
         self.interval = float(settings.get('interval_seconds', 2))
@@ -680,7 +684,7 @@ class Manager:
         self.directory = Path(runtime) / 'state-cache' / key
         remote_python = settings.get('remote_python', '/usr/bin/python3')
         source = Path(__file__).read_text()
-        command = [*transport['ssh'], transport['destination'], shlex.join([remote_python, '-u', '-c', source, 'agent', self.remote, json.dumps(self.passthrough)])]
+        command = [*ssh_transport.command(transport), transport['destination'], shlex.join([remote_python, '-u', '-c', source, 'agent', self.remote, json.dumps(self.passthrough)])]
         self.agent = Agent(command, timeout=float(settings.get('timeout_seconds', 60)))
         self.cache = Cache(self.local, self.directory, self.agent, self.passthrough)
 

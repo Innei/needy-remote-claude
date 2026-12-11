@@ -101,6 +101,7 @@ PY
 | `ssh` | SSH 命令和选项数组；`-p` 后填写真实 SSH 端口 |
 | `destination` | `远端用户@远端地址`，也可使用已配置的 SSH alias |
 | `forward` | SSH 服务器视角的 daemon TCP 地址，按本流程为 `127.0.0.1:7400` |
+| `ssh_multiplex` | 默认 `true`，让控制流、状态同步和更新共用 SSH 会话；仅诊断时设为 `false` |
 
 模板中 PATH 包含常见 Homebrew、Node 和 pnpm 目录，按自己的安装位置调整 `claude.yaml` / `shell.yaml` 中的两处 PATH。
 
@@ -117,7 +118,7 @@ install -m 0700 bin/needy-remote-update "$HOME/.local/bin/needy-remote-update"
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-共享 Claude 入口需要包含 `run exec --actor` 和 `config profile fingerprint` 的 Needy 构建；上面的 0.0.37 基线不包含这些能力。首次使用共享入口前，先按 README 的源码或 bundle 更新方式把本机和远端同步到兼容构建。
+共享 Claude 入口需要包含 `run exec --actor`、`config profile fingerprint` 和 `proxy-command` HTTP/2 多路复用能力的 Needy 构建；上面的 0.0.37 基线不包含这些能力。首次使用共享入口前，先按 README 的源码或 bundle 更新方式把本机和远端同步到兼容构建。
 
 将 `~/.local/bin` 加入日常 shell 的 PATH。包装器会指定独立 `config.yaml`，并把 `NEEDY_CACHE_DIR` 放到专用数据目录，不影响其他 needy 配置。
 

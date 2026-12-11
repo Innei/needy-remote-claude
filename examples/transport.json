@@ -8,6 +8,7 @@
     "-o",
     "ConnectTimeout=5"
   ],
+  "ssh_multiplex": true,
   "destination": "remote-user@remote.example.com",
   "forward": "127.0.0.1:7400"
 }

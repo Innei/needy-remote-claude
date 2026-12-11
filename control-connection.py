@@ -6,9 +6,11 @@ import json
 import os
 from pathlib import Path
 
+import ssh_transport
+
 
 def connect(config):
-    command = [*config['ssh'], '-W', config['forward'], config['destination']]
+    command = [*ssh_transport.command(config), '-W', config['forward'], config['destination']]
     # Hand stdin/stdout directly to SSH without consuming or replaying requests.
     os.execvp(command[0], command)
 
