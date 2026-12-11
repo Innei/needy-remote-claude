@@ -11,6 +11,7 @@
 !/start.sh
 !/start-zsh.sh
 !/control-connection.py
+!/connection_diagnostics.py
 !/runtime.py
 !/update.py
 !/state_cache.py
@@ -18,6 +19,7 @@
 !/tests/
 /tests/*
 !/tests/test_control_connection.py
+!/tests/test_connection_diagnostics.py
 !/tests/test_runtime.py
 !/tests/test_update.py
 !/tests/test_state_cache.py

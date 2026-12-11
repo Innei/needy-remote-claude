@@ -17,7 +17,22 @@
 
 不要直接执行 `connect` 并向其输入普通文字来测试：stdout 是 needy 协议流，日志必须写到 stderr。
 
-连接脚本只执行 SSH `-W`，直接保留 SSH 的 stderr 和退出码。修改 connector 命令后，新命令会建立独立的代理连接；已有连接不会自动迁移。
+连接脚本通过 exec 执行 SSH `-W`，不读取或重放协议字节。修改 connector 命令后，新命令会建立独立的代理连接；已有连接不会自动迁移。
+
+### 断连日志
+
+安装后的专用客户端默认记录诊断，无需加 `--needy-verbose`。每次调用在 `~/.local/share/needy-remote-claude/diagnostics/connections/` 建立独立目录：
+
+- `events.jsonl`：UTC 时间、客户端启动/退出、操作阶段、收到的终止信号，以及 Needy 的结构化基础设施错误（含 context、selection_source 和 transport）。记录的是客户端最终退出码；SSH 被客户端直接终止时，不虚构独立 SSH 退出状态。
+- `ssh-PID-ID.log`：OpenSSH `-v` 的原始握手、认证、转发和关闭信息。SSH 仍直接执行，协议 stdin/stdout 不经过日志采集。详细 SSH 信息写文件；失败时把 SSH 原始错误和日志目录显示到 stderr。
+
+Needy 可能复用较早客户端建立的 HTTP/2 代理和 SSH 连接。基础设施失败时，诊断目录还保存相同配置连接最近最多八份 SSH 日志末尾快照 `related-ssh-*.log`；events 中记录来源路径、采集时间和是否截断。它们是同一目标的候选连接证据，不将最近一次连接误认成唯一故障连接，也不会为了日志关闭连接复用。
+
+遇到 `h2 protocol error`，保留终端给出的整个日志目录。用相同目录的客户端错误与 SSH 关闭信息判断是 SSH 链路先断，还是 SSH 仍连接而控制端先关闭协议流。日志只能反映本机实际观察到的事实，不能保证解释对端进程被强杀或宿主机瞬间失联的原因；整个本机客户端被 SIGKILL 时也可能只有开始记录。
+
+目录权限为 0700、文件为 0600。不记录协议数据、程序 stdout、应用 stderr、完整 argv、环境值或 token；SSH 日志仍含主机地址、账号、密钥文件路径和公钥指纹，对外分享前脱敏。新调用时保留最近 100 份、7 天内的已结束日志；仍存活的客户端或 SSH 进程对应目录保留。
+
+`NEEDY_CONNECTION_LOG_DIR=/path/to/logs` 可改变保存位置；`NEEDY_CONNECTION_LOG=0` 可关闭。日志目录不可写时直接正常连接，不因诊断失败阻止启动。只影响新启动的客户端，不重启远端 daemon，也不重试可能已经执行的命令。
 
 ## 工作目录和命令执行位置
 

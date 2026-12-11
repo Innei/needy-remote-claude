@@ -76,6 +76,8 @@ python3 ~/.config/needy-remote-claude/runtime.py stop
 
 需要详细诊断时，使用 `needy-remote-claude --needy-verbose`；入口会把 Needy 的 `-vv` 用于各次查询和执行，并记录阶段耗时。`--needy-verbose` 由入口消费，其余参数继续透传。进度不输出 `.env` 的内容，状态命令的 JSON 和进程 stdout 保持原样。
 
+连接诊断默认保存到 `~/.local/share/needy-remote-claude/diagnostics/connections/`。每次客户端调用单独记录 UTC 时间、连接调用阶段、Needy 基础设施错误及客户端退出码；同目录的 `ssh-*.log` 保留 OpenSSH 握手、转发和断开细节。失败时会显示日志目录。不会记录协议流、stdout、应用 stderr 或完整命令参数；详情见[连接日志](docs/TROUBLESHOOTING.md#断连日志)。
+
 ### 同步更新本机与远端
 
 安装 `bin/needy-remote-update` 到 `~/.local/bin`，参照 `examples/update.json` 创建私有的根目录 `update.json`。自定义 launchd wrapper 需填写 `remote_launcher`，与远端 plist 的入口一致。
@@ -100,6 +102,7 @@ needy-remote-update --bundle /path/to/verified-build
 | `start.sh` | 使用主 profile 启动 Claude |
 | `start-zsh.sh` | 启动远端 Bash 调试入口 |
 | `control-connection.py` | 通过 SSH `-W` 建立协议字节流，保留 SSH 的错误与退出码 |
+| `connection_diagnostics.py` | 关联客户端错误、退出状态与 SSH 连接日志 |
 | `examples/` | 不含凭据的配置模板；安装时生成根目录的本机配置 |
 | `bin/` | 专用 needy 包装器和终端入口 |
 | `tests/test_control_connection.py` | SSH 字节保持、参数传递和连接失败的行为测试 |

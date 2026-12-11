@@ -5,10 +5,11 @@ import argparse
 import json
 import os
 from pathlib import Path
+from connection_diagnostics import ssh_command
 
 
 def connect(config):
-    command = [*config['ssh'], '-W', config['forward'], config['destination']]
+    command = ssh_command(config)
     # Hand stdin/stdout directly to SSH without consuming or replaying requests.
     os.execvp(command[0], command)
 
