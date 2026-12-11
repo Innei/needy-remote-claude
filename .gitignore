@@ -12,12 +12,14 @@
 !/start-zsh.sh
 !/control-connection.py
 !/runtime.py
+!/remote_workspace.py
 !/update.py
 !/state_cache.py
 !/tests/
 /tests/*
 !/tests/test_control_connection.py
 !/tests/test_runtime.py
+!/tests/test_remote_workspace.py
 !/tests/test_update.py
 !/tests/test_state_cache.py
 

@@ -1,6 +1,8 @@
 # needy-remote-claude
 
-让 **Claude Code 在远端运行，项目和开发工具继续留在本机**。
+让 **Claude Code 在远端运行**。支持保留本机开发环境，也支持把项目、插件、skills 和开发命令全部移到远端。
+
+全远端模式不向 Actor 挂载本机目录，项目首次导入后以远端副本为准。配置、Linux 工具与更新说明见 [远端工作区](docs/REMOTE_WORKSPACE.md)。下文的本机 executor 和实时共享说明适用于原有模式。
 
 这是一套基于 [needy](https://github.com/needy-dev/needy) 的个人配置，包含启动脚本、脱敏模板、安装过程和排障记录。当前配置面向本机 macOS + 远端 Apple Silicon Mac，整理时两端使用 **needy 0.0.37**。
 

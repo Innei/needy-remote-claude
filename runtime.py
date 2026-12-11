@@ -14,6 +14,7 @@ import time
 import uuid
 
 import state_cache
+import remote_workspace
 
 UNQUERIED = object()
 STARTED = time.monotonic()
@@ -68,7 +69,8 @@ class Runtime:
         self.client = os.environ.get('NEEDY_REMOTE_CLAUDE_CLIENT', str(home / '.local/share/needy-remote-claude/needy'))
         self.directory = Path(os.environ.get('NEEDY_REMOTE_CLAUDE_RUNTIME_DIR', home / '.local/share/needy-remote-claude/runtime'))
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        self.cache = state_cache.load(self.config, self.directory)
+        self.projects = remote_workspace.load(self.config, self.directory)
+        self.cache = None if self.projects is not None else state_cache.load(self.config, self.directory)
         self.profile = self.config / 'claude.yaml'
         self.resolved = None
         if self.cache is not None:
@@ -91,6 +93,9 @@ class Runtime:
             for path in [Path(__file__), self.config / 'config.yaml', self.config / 'transport.json']:
                 digest.update(str(path).encode() + b'\0' + path.read_bytes() + b'\0')
         digest.update(self.command('config', 'profile', 'fingerprint', str(self.profile)).encode())
+        if self.projects is not None:
+            digest.update((self.config / 'remote-workspace.json').read_bytes())
+            digest.update(Path(remote_workspace.__file__).read_bytes())
         if self.cache is not None:
             digest.update(Path(state_cache.__file__).read_bytes())
         binary = Path(self.client) if 'NEEDY_REMOTE_CLAUDE_CLIENT' in os.environ else home / '.local/bin/needy'
@@ -105,7 +110,7 @@ class Runtime:
         label = {
             ('config', 'profile'): 'Checking resolved profile and image lock',
             ('run', 'ls'): 'Connecting to remote control and checking shared environments',
-            ('run', 'create'): 'Creating shared environment; waiting for VM and local executor',
+            ('run', 'create'): 'Creating shared environment; waiting for VM and executors',
             ('run', 'stop'): 'Stopping shared environment',
         }.get(args[:2], 'Contacting Needy')
         with Phase(label, self.progress, self.verbose):
@@ -131,11 +136,13 @@ class Runtime:
             return run['id']
         # Use the original profile path so its inline image lock stays effective.
         # The entry program is launched by guest init, outside capture routing.
+        workspace = [] if self.projects is not None else [
+            '--workspace', str(Path.home()),
+            '--workspace-from', 'executor:local:' + str(Path.home()),
+            '--workspace-writable',
+        ]
         ident = self.command('run', 'create', '-t', '-f', str(self.profile),
-                             '--name', self.name,
-                             '--workspace', str(Path.home()),
-                             '--workspace-from', 'executor:local:' + str(Path.home()),
-                             '--workspace-writable', '--env-file', os.devnull,
+                             '--name', self.name, *workspace, '--env-file', os.devnull,
                              '--entry-command', '/bin/sleep 2147483647')
         if not ident or any(char.isspace() for char in ident):
             raise RuntimeError('create returned an invalid run ID; inspect needy run ls (creation was not retried)')
@@ -187,14 +194,18 @@ class Runtime:
                     cwd = Path(logical)
             except OSError:
                 pass
+        actor_cwd = str(cwd)
+        if self.projects is not None:
+            with Phase('Preparing persistent remote project', self.progress, self.verbose):
+                actor_cwd = self.projects.prepare(cwd)
         command = [self.client, 'run', 'exec', ident, '--actor',
-                   '-t' if sys.stdin.isatty() else '-T', '--cwd', str(cwd),
+                   '-t' if sys.stdin.isatty() else '-T', '--cwd', actor_cwd,
                    '--env-file', str(self.config / '.env')]
         if cwd != self.config and (cwd / '.env').exists():
             command.extend(['--env-file', str(cwd / '.env')])
         options = arguments[:arguments.index('--')] if '--' in arguments else arguments
-        if not any(arg == '--messaging-socket-path' or arg.startswith('--messaging-socket-path=')
-                   for arg in options):
+        if self.projects is None and not any(arg == '--messaging-socket-path' or arg.startswith('--messaging-socket-path=')
+                                              for arg in options):
             # Needy keeps /tmp/cc-socks entirely actor-local. CLAUDE_CODE_TMPDIR
             # remains shared so commands routed to the client can return output.
             socket = '/tmp/cc-socks/needy-' + uuid.uuid4().hex + '.sock'
@@ -240,7 +251,10 @@ def main():
                 if isinstance(mapping, dict):
                     feedback('MAP ' + name + ' ' + json.dumps(mapping.get('from')) + ' -> ' + json.dumps(mapping.get('to'))
                              + ' mode=' + str(mapping.get('mode', 'unknown')))
-            feedback('MAP workspace executor:local:' + json.dumps(str(Path.home())) + ' -> actor:' + json.dumps(str(Path.home())))
+            if runtime.projects is not None:
+                feedback('MAP workspace executor:remote_state:' + json.dumps(runtime.projects.root) + ' -> actor:/workspace')
+            else:
+                feedback('MAP workspace executor:local:' + json.dumps(str(Path.home())) + ' -> actor:' + json.dumps(str(Path.home())))
         return runtime.run(sys.argv[1], arguments)
 
 

@@ -104,6 +104,30 @@ class RuntimeTests(unittest.TestCase):
         path = self.root / 'calls.jsonl'
         return [args for args in map(json.loads, path.read_text().splitlines()) if args[:2] == ['run', verb]]
 
+    def test_remote_project_launch_uses_actor_cwd_without_a_client_workspace(self):
+        ssh = self.root / 'ssh'
+        ssh.write_text('#!/bin/sh\nshift\nexec /bin/sh -c "$*"\n')
+        ssh.chmod(0o700)
+        (self.config / 'transport.json').write_text(json.dumps({
+            'ssh': [str(ssh)], 'destination': 'example.test', 'forward': '127.0.0.1:1',
+        }))
+        (self.config / 'remote-workspace.json').write_text(json.dumps({
+            'mode': 'remote', 'remote_directory': str(self.root / 'remote projects'),
+        }))
+        (self.root / 'resolved.json').write_text('{"host_fs":false,"executors":{},"files":{}}')
+        (self.project / 'note.txt').write_text('keep this work\n')
+        result = self.run_cli('start')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        created = self.calls('create')[0]
+        executed = self.calls('exec')[0]
+        self.assertNotIn('--workspace-from', created)
+        self.assertNotIn('--workspace', created)
+        actor_cwd = executed[executed.index('--cwd') + 1]
+        self.assertTrue(actor_cwd.startswith('/workspace/'), actor_cwd)
+        target = self.root / 'remote projects' / Path(actor_cwd).relative_to('/workspace')
+        self.assertEqual((target / 'note.txt').read_text(), 'keep this work\n')
+        self.assertNotIn('--messaging-socket-path', executed)
+
     def test_concurrent_starts_create_one_vm_and_independent_commands(self):
         command, kwargs = self.command('start', '--', '--continue')
         processes = [subprocess.Popen(command, **kwargs) for _ in range(3)]
