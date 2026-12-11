@@ -28,7 +28,7 @@ flowchart TB
 
 迁移现有状态时，保留原状态目录备份，再修正插件注册 JSON 中的绝对安装路径。Linux 插件目录不能继续登记本机的 macOS 路径。不要复制本机原生 hook 或本机 `node_modules` 到 Actor。开关不会自动搬迁状态、安装工具或重写配置。
 
-检查两个 profile 后，从 [remote-state.json](../examples/remote-state.json) 创建根目录开关。此模式不启用旧 `state-cache.json` 的同步或回写，也不自动注入 messaging socket 参数。没有开关或设置 `mode: off` 时保留原状态缓存行为；项目仍在本机。
+检查两个 profile 后，从 [remote-state.json](../examples/remote-state.json) 创建根目录开关。此模式不启用旧 `state-cache.json` 的同步或回写；启动器仍为每个 Claude 进程注入 Actor 本地的 `/tmp/cc-socks/needy-<随机标识>.sock`。不注入时 Claude 会把 socket 建在挂载自本机的 `CLAUDE_CODE_TMPDIR` 中，跨会话 `SendMessage` 因此找不到任何会话。没有开关或设置 `mode: off` 时保留原状态缓存行为；项目仍在本机。
 
 配置指纹变化会选择新的共享 VM，已有 VM 不会自动停止。已有远端项目副本也不会被删除或用作当前项目。
 

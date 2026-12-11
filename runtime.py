@@ -209,8 +209,8 @@ class Runtime:
         if cwd != self.config and (cwd / '.env').exists():
             command.extend(['--env-file', str(cwd / '.env')])
         options = arguments[:arguments.index('--')] if '--' in arguments else arguments
-        if not self.remote_state and not any(arg == '--messaging-socket-path' or arg.startswith('--messaging-socket-path=')
-                                              for arg in options):
+        if not any(arg == '--messaging-socket-path' or arg.startswith('--messaging-socket-path=')
+                   for arg in options):
             # Needy keeps /tmp/cc-socks entirely actor-local. CLAUDE_CODE_TMPDIR
             # remains shared so commands routed to the client can return output.
             socket = '/tmp/cc-socks/needy-' + uuid.uuid4().hex + '.sock'

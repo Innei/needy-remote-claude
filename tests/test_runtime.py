@@ -165,7 +165,9 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(executed[executed.index('--cwd') + 1], str(self.project))
         self.assertEqual((self.project / 'note.txt').read_text(), 'local work\n')
         self.assertNotIn('Preparing persistent remote project', result.stderr)
-        self.assertNotIn('--messaging-socket-path', executed)
+        child = executed[executed.index('--') + 1:]
+        self.assertIn('--messaging-socket-path', child)
+        self.assertEqual(Path(child[child.index('--messaging-socket-path') + 1]).parent, Path('/tmp/cc-socks'))
 
     def test_remote_state_projects_reuse_one_vm_and_skip_local_state_writeback(self):
         local = self.enable_cache()
