@@ -14,6 +14,7 @@
 !/runtime.py
 !/update.py
 !/state_cache.py
+!/startup_cache.py
 !/tests/
 /tests/*
 !/tests/test_control_connection.py

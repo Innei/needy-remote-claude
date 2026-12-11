@@ -62,3 +62,11 @@ python3 runtime.py start -- --version
 ```
 
 运行时还需验证：在本机修改测试文件，Actor 立即读到变化；从项目 cwd 执行 Git 和 Node 确实回到本机；插件 hook 和更新使用 Linux 二进制。Claude 登录和模型请求需要单独验证，显示界面或版本号并不能证明认证可用。
+
+## 共享 VM 的身份
+
+共享环境由镜像与挂载配置、连接配置、Native/Guest 构建和实际创建参数决定。启动器文案或进度日志变动不再使环境失效；项目 cwd、会话参数和 `startup-cache.json` 都属于独立进程。
+
+原先把 `runtime.py` 整个文件计入指纹，修改启动器就会生成新 VM 名称，旧 VM 继续保活。本次迁移登记了与当前创建配置一致的已有环境，继续复用它。运行时目录内的 `.alias` 是经过核对的环境名称映射，不应手动指向不同配置的环境。
+
+遇到 `h2 protocol error: error reading a body from connection`，表示 Needy 的控制连接读流中断。先检查选定的上下文：`needy config context check`。健康检查恢复不等于已有交互流能自动恢复，也不能只凭该错误判断 Claude 登录或 VM 是否退出。保持原目标，核对控制进程存活时间、SSH 与 VM 状态后再处理；不要自动重放可能已执行的命令。

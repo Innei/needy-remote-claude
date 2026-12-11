@@ -1,0 +1,17 @@
+{
+  "metadata": {
+    "enabled": false,
+    "paths": [".git/config", ".git/HEAD", ".git/index", ".claude/settings.json", ".claude/settings.local.json"],
+    "max_entries": 32
+  },
+  "command_cache": {
+    "enabled": false,
+    "preexecute": false,
+    "ttl_ms": 1500,
+    "max_output_bytes": 65536,
+    "queries": [["/usr/bin/git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=", "-C", "{cwd}", "ls-files", "--error-unmatch", "--", ":(icase).claude/settings.local.json"]]
+  },
+  "budget_ms": 1500,
+  "window_ms": 10000,
+  "diagnostics": false
+}

@@ -6,6 +6,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -14,6 +15,7 @@ import time
 import uuid
 
 import state_cache
+import startup_cache
 
 UNQUERIED = object()
 STARTED = time.monotonic()
@@ -79,6 +81,9 @@ class Runtime:
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.remote_state = remote_state_enabled(self.config)
         self.cache = None if self.remote_state else state_cache.load(self.config, self.directory)
+        # Validate before opening a VM. Startup settings are per independent
+        # process, so changing them does not change shared VM identity.
+        self.startup = startup_cache.load(self.config, Path.cwd())
         self.profile = self.config / 'claude.yaml'
         self.resolved = None
         if self.cache is not None:
@@ -92,15 +97,24 @@ class Runtime:
                     self.resolved[name] = dict(self.resolved.get(name, {}), **override)
         elif verbose:
             self.resolved = json.loads(self.command('config', 'profile', 'show', str(self.profile), '--resolved', '-o', 'json')).get('files', {})
+        # Only the actual VM creation contract belongs to shared identity.
+        # Progress output and per-process startup settings must not fork a VM.
+        self.creation = [
+            '-t', '-f', str(self.profile),
+            '--workspace', str(home), '--workspace-from', 'executor:local:' + str(home),
+            '--workspace-writable', '--env-file', os.devnull,
+            '--entry-command', '/bin/sleep 2147483647',
+        ]
         digest = hashlib.sha256()
         # cwd and project .env are deliberately excluded: they belong to each
         # Claude process. Hash config bytes, never log credentials or env values.
         for value in [str(home), str(os.getuid()), os.uname().nodename, self.client]:
             digest.update(value.encode() + b'\0')
         with Phase('Reading local connection and runtime configuration', self.progress, self.verbose):
-            for path in [Path(__file__), self.config / 'config.yaml', self.config / 'transport.json']:
+            for path in [self.config / 'config.yaml', self.config / 'transport.json']:
                 digest.update(str(path).encode() + b'\0' + path.read_bytes() + b'\0')
         digest.update(self.command('config', 'profile', 'fingerprint', str(self.profile)).encode())
+        digest.update(b'\0creation-v2\0' + json.dumps(self.creation, separators=(',', ':')).encode())
         if self.remote_state:
             digest.update((self.config / 'remote-state.json').read_bytes())
         if self.cache is not None:
@@ -111,7 +125,14 @@ class Runtime:
                 stat = executable.stat()
                 digest.update(str(executable.resolve()).encode())
                 digest.update(f'{stat.st_size}:{stat.st_mtime_ns}'.encode())
-        self.name = 'claude-shared-' + digest.hexdigest()[:24]
+        self.canonical_name = 'claude-shared-' + digest.hexdigest()[:24]
+        self.name = self.canonical_name
+        alias = self.directory / (self.canonical_name + '.alias')
+        if alias.exists():
+            name = alias.read_text().strip()
+            if not re.fullmatch(r'claude-shared-[0-9a-f]{24}', name):
+                raise RuntimeError('invalid shared-environment alias; inspect runtime metadata')
+            self.name = name
 
     def command(self, *args):
         label = {
@@ -144,14 +165,7 @@ class Runtime:
             return run['id']
         # Use the original profile path so its inline image lock stays effective.
         # The entry program is launched by guest init, outside capture routing.
-        workspace = [
-            '--workspace', str(Path.home()),
-            '--workspace-from', 'executor:local:' + str(Path.home()),
-            '--workspace-writable',
-        ]
-        ident = self.command('run', 'create', '-t', '-f', str(self.profile),
-                             '--name', self.name, *workspace, '--env-file', os.devnull,
-                             '--entry-command', '/bin/sleep 2147483647')
+        ident = self.command('run', 'create', '--name', self.name, *self.creation)
         if not ident or any(char.isspace() for char in ident):
             raise RuntimeError('create returned an invalid run ID; inspect needy run ls (creation was not retried)')
         return ident
@@ -208,6 +222,39 @@ class Runtime:
                    '--env-file', str(self.config / '.env')]
         if cwd != self.config and (cwd / '.env').exists():
             command.extend(['--env-file', str(cwd / '.env')])
+        if self.startup is not None:
+            capability = self.directory / (ident + '.startup-cache-capability')
+            try:
+                known = capability.read_text() if capability.exists() else ''
+            except OSError:
+                known = ''
+            if known not in ('0', '1'):
+                try:
+                    supported = json.loads(self.command('run', 'exec', ident, '--actor', '-T',
+                                           '--cwd', '/tmp', '--', '/.needy/needy', 'config', 'startup-cache'))
+                    version = supported.get('startup_cache') if isinstance(supported, dict) else None
+                    known = ('1' if version == 1 else '0') if type(version) is int else ''
+                except subprocess.CalledProcessError as error:
+                    # Unknown CLI command is stable for this immutable guest.
+                    # Transport/auth failures must be retried after recovery.
+                    known = '0' if error.returncode == 2 else ''
+                except ValueError:
+                    known = ''
+                if known in ('0', '1'):
+                    try:
+                        capability.write_text(known)
+                        capability.chmod(0o600)
+                    except OSError:
+                        pass  # Optional memoization must never prevent entry.
+            if known == '1':
+                # Resolve {cwd} only after preserving the shell's logical cwd.
+                startup = startup_cache.load(self.config, cwd)
+                if startup is not None:
+                    command.extend(['--env', 'NEEDY_STARTUP_WARMUP=' + json.dumps(startup, separators=(',', ':'))])
+            elif known == '0':
+                feedback('Startup cache is unavailable in this Needy guest; continuing without prewarm (update Needy to enable it)')
+            else:
+                feedback('Cannot verify guest startup cache support; continuing without prewarm and retrying next launch')
         options = arguments[:arguments.index('--')] if '--' in arguments else arguments
         if not any(arg == '--messaging-socket-path' or arg.startswith('--messaging-socket-path=')
                    for arg in options):

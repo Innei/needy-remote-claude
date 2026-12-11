@@ -4,6 +4,8 @@
 
 Claude 状态、plugins 和 skills 可以单独放在远端，减少启动时跨网读写本机状态文件；项目始终实时挂载，不导入远端。配置和 Linux 插件更新说明见 [远端状态](docs/REMOTE_STATE.md)。下文的原始模板保留本机 Claude 状态挂载，也可按该文档切换。
 
+启动预热和短期只读命令缓存可独立配置，默认关闭，见 [启动缓存](docs/STARTUP_CACHE.md)。
+
 这是一套基于 [needy](https://github.com/needy-dev/needy) 的个人配置，包含启动脚本、脱敏模板、安装过程和排障记录。当前配置面向本机 macOS + 远端 Apple Silicon Mac，整理时两端使用 **needy 0.0.37**。
 
 ## 解决了什么问题

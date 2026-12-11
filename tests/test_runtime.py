@@ -58,6 +58,10 @@ with (root/'fake.lock').open('w') as lock:
   db.write_text(json.dumps(runs))
  elif args[:2]==['run','exec']:
   if '--actor' not in args: sys.exit(33)
+  if 'startup-cache' in args:
+   if (root/'no-startup-cache').exists(): sys.exit(2)
+   if (root/'transient-startup-cache').exists(): sys.exit(1)
+   print('{"startup_cache":1}');sys.exit(0)
   (root/'exec-environment.json').write_text(json.dumps({'origin':os.environ.get('NEEDY_STARTUP_ORIGIN_MS')}))
   if 'save-cached' in args or 'save-conflict' in args:
    selected=next(r for r in runs if r['id']==args[2])
@@ -150,6 +154,97 @@ class RuntimeTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(len(self.calls('create')), 1)
         self.assertEqual(len(self.calls('exec')), 1)
+
+    def test_launcher_edits_do_not_create_another_vm(self):
+        import shutil
+        code = self.root / 'launcher'
+        code.mkdir()
+        for name in ('runtime.py', 'state_cache.py', 'startup_cache.py'):
+            shutil.copy2(SCRIPT.parent / name, code / name)
+        def start():
+            command, kwargs = self.command('start')
+            command[1] = str(code / 'runtime.py')
+            return subprocess.run(command, timeout=15, **kwargs)
+        self.assertEqual(start().returncode, 0)
+        with (code / 'runtime.py').open('a') as stream:
+            stream.write('\n# A launcher-only progress change.\n')
+        result = start()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.calls('create')), 1)
+        self.assertEqual(len(self.calls('exec')), 2)
+
+    def test_environment_alias_reuses_a_verified_existing_vm(self):
+        self.assertEqual(self.run_cli('start').returncode, 0)
+        created = self.calls('create')[0]
+        canonical = created[created.index('--name') + 1]
+        old = 'claude-shared-' + 'a' * 24
+        records = self.root / 'runs.json'
+        runs = json.loads(records.read_text())
+        runs[0]['name'] = old
+        records.write_text(json.dumps(runs))
+        (self.root / 'runtime' / (canonical + '.alias')).write_text(old)
+        result = self.run_cli('start')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.calls('create')), 1)
+        self.assertEqual(self.calls('exec')[-1][2], runs[0]['id'])
+
+    def test_startup_cache_is_opt_in_and_preserves_local_project(self):
+        settings = {"command_cache": {"enabled": True, "preexecute": True,
+                    "queries": [["/usr/bin/git", "-C", "{cwd}", "remote", "get-url", "origin"]]},
+                    "metadata": {"enabled": True, "paths": [".git/HEAD"]}}
+        (self.config / 'startup-cache.json').write_text(json.dumps(settings))
+        result = self.run_cli('start')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.calls('exec')
+        self.assertEqual(len(calls), 2)
+        self.assertIn('startup-cache', calls[0])
+        actual = calls[1]
+        payload = next(arg.split('=', 1)[1] for arg in actual if arg.startswith('NEEDY_STARTUP_WARMUP='))
+        payload = json.loads(payload)
+        self.assertEqual(payload['query_cache']['queries'][0][2], str(self.project))
+        self.assertTrue(payload['preexecute'])
+        self.assertEqual(actual[actual.index('--cwd') + 1], str(self.project))
+        self.assertEqual(len(self.calls('create')), 1)
+        self.assertEqual(self.run_cli('start').returncode, 0)
+        self.assertEqual(sum('startup-cache' in call for call in self.calls('exec')), 1)
+
+    def test_unsupported_guest_warns_and_invalid_cache_settings_fail_before_claude(self):
+        (self.config / 'startup-cache.json').write_text(json.dumps({"command_cache": {
+            "enabled": True, "queries": [["/usr/bin/git", "remote", "get-url", "origin"]]}}))
+        (self.root / 'no-startup-cache').touch()
+        result = self.run_cli('start')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('continuing without', result.stderr.lower())
+        self.assertTrue(any('claude' in call for call in self.calls('exec')))
+        self.assertFalse(any(any(arg.startswith('NEEDY_STARTUP_WARMUP=') for arg in call) for call in self.calls('exec')))
+        self.assertEqual(self.run_cli('start').returncode, 0)
+        self.assertEqual(sum('startup-cache' in call for call in self.calls('exec')), 1)
+        (self.config / 'startup-cache.json').write_text('{"command_cache":{"enabled":true,"ttl_ms":9000}}')
+        previous = len(self.calls('exec'))
+        self.assertNotEqual(self.run_cli('start').returncode, 0)
+        self.assertEqual(len(self.calls('exec')), previous)
+
+    def test_temporary_capability_failure_is_retried_after_connection_recovers(self):
+        (self.config / 'startup-cache.json').write_text(json.dumps({"command_cache": {
+            "enabled": True, "queries": [["/usr/bin/git", "--version"]]}}))
+        (self.root / 'transient-startup-cache').touch()
+        self.assertEqual(self.run_cli('start').returncode, 0)
+        (self.root / 'transient-startup-cache').unlink()
+        result = self.run_cli('start')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(any(arg.startswith('NEEDY_STARTUP_WARMUP=') for arg in self.calls('exec')[-1]))
+        self.assertEqual(self.run_cli('start').returncode, 0)
+        self.assertEqual(sum('startup-cache' in call for call in self.calls('exec')), 2)
+
+    def test_capability_memoization_failure_does_not_prevent_claude(self):
+        (self.config / 'startup-cache.json').write_text(json.dumps({"command_cache": {
+            "enabled": True, "queries": [["/usr/bin/git", "--version"]]}}))
+        path = self.root / 'runtime' / 'run-1.startup-cache-capability'
+        path.mkdir(parents=True)
+        result = self.run_cli('start')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(any(arg.startswith('NEEDY_STARTUP_WARMUP=') for arg in self.calls('exec')[-1]))
+        self.assertTrue(path.is_dir())
 
     def test_remote_state_keeps_projects_mounted_from_the_client_without_import(self):
         self.env['HOME'] = str(self.root)
