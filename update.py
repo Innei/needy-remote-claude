@@ -48,6 +48,9 @@ def validate_bundle(bundle):
         raise ValueError('this build lacks run exec --actor; use a bundle from the shared-actor branch')
     if 'fingerprint' not in command([str(bundle / 'needy'), 'config', 'profile', 'fingerprint', '--help']).lower():
         raise ValueError('this build lacks the profile fingerprint capability')
+    lookup = command([str(bundle / 'needy'), 'run', 'get', '--help'])
+    if '--missing-ok' not in lookup or '--live-only' not in lookup:
+        raise ValueError('this build lacks direct run lookup; use a bundle with run get --missing-ok --live-only')
     return manifest
 
 

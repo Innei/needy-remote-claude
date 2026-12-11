@@ -29,15 +29,28 @@ with (root/'fake.lock').open('w') as lock:
  elif args[:3]==['config','profile','show']:
   print((root/'resolved.json').read_text())
  elif args[:2]==['run','ls']:
+  if (root/'reject-list').exists():
+   print('history inventory unavailable',file=sys.stderr);sys.exit(8)
   (root/'query-started').touch()
   if (root/'delay-list').exists(): time.sleep(.5)
   print(json.dumps(runs))
+ elif args[:2]==['run','get']:
+  (root/'query-started').touch()
+  if (root/'delay-list').exists(): time.sleep(.5)
+  if (root/'deny-get').exists():
+   print('lookup permission denied',file=sys.stderr);sys.exit(8)
+  matches=[run for run in runs if run['name']==args[2] or run['id']==args[2]]
+  live=[run for run in matches if run['state'] in ('creating','running')]
+  if len(live)>1:
+   print('shared name is ambiguous',file=sys.stderr);sys.exit(8)
+  print(json.dumps(next(iter(live or matches),None)))
  elif args[:2]==['run','create']:
   if (root/'fail-create').exists():
    print('create failed',file=sys.stderr);sys.exit(9)
   time.sleep(.1)
   ident='run-'+str(len(runs)+1)
-  runs.append(dict(id=ident,name=args[args.index('--name')+1],state='running',tty=True,executors=[],profile=args[args.index('-f')+1]))
+  name=args[args.index('--name')+1] if '--name' in args else ident
+  runs.append(dict(id=ident,name=name,state='running',tty=True,executors=[],profile=args[args.index('-f')+1]))
   db.write_text(json.dumps(runs));print(ident)
  elif args[:2]==['run','stop']:
   for run in runs:
@@ -103,6 +116,88 @@ class RuntimeTests(unittest.TestCase):
     def calls(self, verb):
         path = self.root / 'calls.jsonl'
         return [args for args in map(json.loads, path.read_text().splitlines()) if args[:2] == ['run', verb]]
+
+    def test_shared_vm_reuse_does_not_depend_on_history_inventory(self):
+        self.assertEqual(self.run_cli('start').returncode, 0)
+        (self.root / 'reject-list').touch()
+        result = self.run_cli('start', '--', '--continue')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.calls('create')), 1)
+        self.assertEqual([args[2] for args in self.calls('exec')], ['run-1', 'run-1'])
+
+    def test_missing_shared_vm_can_be_created_without_history_inventory(self):
+        (self.root / 'reject-list').touch()
+        result = self.run_cli('start')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.calls('create')), 1)
+
+    def test_failed_direct_lookup_does_not_create_a_duplicate_shared_vm(self):
+        self.assertEqual(self.run_cli('start').returncode, 0)
+        (self.root / 'deny-get').touch()
+        result = self.run_cli('start')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(len(self.calls('create')), 1)
+        self.assertEqual(len(self.calls('exec')), 1)
+        self.assertIn('lookup permission denied', result.stderr)
+
+    def test_duplicate_live_names_fail_before_starting_another_session(self):
+        self.assertEqual(self.run_cli('start').returncode, 0)
+        path = self.root / 'runs.json'
+        runs = json.loads(path.read_text())
+        runs.append(dict(runs[0], id='run-other'))
+        path.write_text(json.dumps(runs))
+        result = self.run_cli('start')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(len(self.calls('create')), 1)
+        self.assertEqual(len(self.calls('exec')), 1)
+
+    def test_remote_state_keeps_projects_mounted_from_the_client_without_import(self):
+        self.env['HOME'] = str(self.root)
+        (self.config / 'remote-state.json').write_text('{"mode":"remote"}')
+        (self.config / 'remote-workspace.json').write_text('{"mode":"remote"}')
+        (self.project / 'note.txt').write_text('local work\n')
+        result = self.run_cli('start')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        created = self.calls('create')[0]
+        executed = self.calls('exec')[0]
+        self.assertEqual(created[created.index('--workspace-from') + 1], 'executor:local:' + str(self.root))
+        self.assertEqual(created[created.index('--workspace') + 1], str(self.root))
+        self.assertEqual(executed[executed.index('--cwd') + 1], str(self.project))
+        self.assertEqual((self.project / 'note.txt').read_text(), 'local work\n')
+        self.assertNotIn('Preparing persistent remote project', result.stderr)
+        child = executed[executed.index('--') + 1:]
+        self.assertIn('--messaging-socket-path', child)
+        self.assertEqual(Path(child[child.index('--messaging-socket-path') + 1]).parent, Path('/tmp/cc-socks'))
+
+    def test_remote_state_projects_reuse_one_vm_and_skip_local_state_writeback(self):
+        local = self.enable_cache()
+        self.env['HOME'] = str(self.root)
+        (self.config / 'remote-state.json').write_text('{"mode":"remote"}')
+        other = self.root / 'project two'
+        other.mkdir()
+        for cwd in [self.project, other]:
+            result = self.run_cli('start', cwd=cwd)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.calls('create')), 1)
+        self.assertEqual([args[args.index('--cwd') + 1] for args in self.calls('exec')],
+                         [str(self.project), str(other)])
+        self.assertFalse((self.root / 'remote-cache').exists())
+        self.assertEqual(json.loads((local / '.claude.json').read_text()), {'value': 0})
+
+    def test_remote_state_shell_mounts_the_current_local_project(self):
+        self.env['HOME'] = str(self.root)
+        (self.config / 'remote-state.json').write_text('{"mode":"remote"}')
+        (self.config / 'remote-workspace.json').write_text('{"mode":"remote"}')
+        client = self.root / '.local/share/needy-remote-claude/needy'
+        client.parent.mkdir(parents=True)
+        client.write_text(FAKE)
+        client.chmod(0o700)
+        result = subprocess.run(['sh', str(SCRIPT.with_name('start-zsh.sh'))],
+                                env=self.env, cwd=self.project, capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        created = self.calls('create')[0]
+        self.assertEqual(created[created.index('--workspace') + 1], str(self.project))
+        self.assertEqual(created[created.index('--workspace-from') + 1], 'executor:local:' + str(self.project))
 
     def test_concurrent_starts_create_one_vm_and_independent_commands(self):
         command, kwargs = self.command('start', '--', '--continue')

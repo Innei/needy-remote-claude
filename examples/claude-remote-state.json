@@ -1,0 +1,325 @@
+{
+  "actor": {
+    "driver": "macos-vz",
+    "image": {
+      "layers": [
+        {
+          "feature": "ghcr.io/needy-dev/features/claude-code:1"
+        }
+      ]
+    },
+    "command": [
+      "claude",
+      "--dangerously-skip-permissions"
+    ],
+    "workspace": {
+      "path": "__LOCAL_HOME__",
+      "from": "executor:local:__LOCAL_HOME__",
+      "writable": true
+    },
+    "env": {
+      "CLAUDE_CONFIG_DIR": "/home/agent/.claude",
+      "TMPDIR": "/tmp",
+      "CLAUDE_CODE_TMPDIR": "__LOCAL_HOME__/.local/share/needy-remote-claude/tmp",
+      "PATH": "/opt/needy-runtime/bin:/opt/needy-runtime/node-v24.24.0-linux-arm64/bin:/run/needy/tools:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/run/needy/bin",
+      "NODE_USE_ENV_PROXY": "1"
+    },
+    "network": {
+      "allow": [
+        "*"
+      ]
+    }
+  },
+  "executors": {
+    "remote_state": {
+      "driver": "native"
+    },
+    "local": {
+      "driver": "native",
+      "runner": {
+        "client": true
+      }
+    }
+  },
+  "host_fs": false,
+  "unknown": "actor",
+  "commands": [
+    {
+      "match": "claude **",
+      "to": "actor",
+      "final": true
+    },
+    {
+      "match": "{sh,bash,zsh,git,node,npm,npx,pnpm,pnpx,bun,python,python3,uv,uvx,make,cmake,ninja,xcodebuild,xcrun,swift,cargo,rustc,go,java,javac,ruby,bundle,pod,curl,wget,ls,cat,head,tail,find,rg,grep,sed,awk,sort,uniq,wc,cp,mv,rm,mkdir,touch,chmod,pwd,which,env} **",
+      "when": {
+        "cwd": "/home/agent/.claude/**"
+      },
+      "to": "actor",
+      "final": true
+    },
+    {
+      "match": "{sh,bash,zsh,git,node,npm,npx,pnpm,pnpx,bun,python,python3,uv,uvx,make,cmake,ninja,xcodebuild,xcrun,swift,cargo,rustc,go,java,javac,ruby,bundle,pod,curl,wget,ls,cat,head,tail,find,rg,grep,sed,awk,sort,uniq,wc,cp,mv,rm,mkdir,touch,chmod,pwd,which,env} **",
+      "when": {
+        "cwd": "/home/agent/.cache/**"
+      },
+      "to": "actor",
+      "final": true
+    },
+    {
+      "match": "{sh,bash,zsh,git,node,npm,npx,pnpm,pnpx,bun,python,python3,uv,uvx,make,cmake,ninja,xcodebuild,xcrun,swift,cargo,rustc,go,java,javac,ruby,bundle,pod,curl,wget,ls,cat,head,tail,find,rg,grep,sed,awk,sort,uniq,wc,cp,mv,rm,mkdir,touch,chmod,pwd,which,env} **",
+      "when": {
+        "cwd": "/home/agent/.artideck/**"
+      },
+      "to": "actor",
+      "final": true
+    },
+    {
+      "match": "{sh,bash,zsh,git,node,npm,npx,pnpm,pnpx,bun,python,python3,uv,uvx,make,cmake,ninja,xcodebuild,xcrun,swift,cargo,rustc,go,java,javac,ruby,bundle,pod,curl,wget,ls,cat,head,tail,find,rg,grep,sed,awk,sort,uniq,wc,cp,mv,rm,mkdir,touch,chmod,pwd,which,env} **",
+      "when": {
+        "cwd": "/opt/needy-runtime/**"
+      },
+      "to": "actor",
+      "final": true
+    },
+    {
+      "match": "{sh,bash,zsh} ** {script}",
+      "when": {
+        "captures": {
+          "script": "**CLAUDE_PLUGIN_ROOT**"
+        }
+      },
+      "to": "actor",
+      "final": true
+    },
+    {
+      "match": "{sh,bash,zsh} {script} **",
+      "when": {
+        "captures": {
+          "script": "**CLAUDE_PLUGIN_ROOT**"
+        }
+      },
+      "to": "actor",
+      "final": true
+    },
+    {
+      "match": "{node,bun} {script} **",
+      "when": {
+        "captures": {
+          "script": "**CLAUDE_PLUGIN_ROOT**"
+        }
+      },
+      "to": "actor",
+      "final": true
+    },
+    {
+      "match": "{sh,bash,zsh} ** {script}",
+      "when": {
+        "captures": {
+          "script": "**/home/agent/.claude/**"
+        }
+      },
+      "to": "actor",
+      "final": true
+    },
+    {
+      "match": "{sh,bash,zsh} {script} **",
+      "when": {
+        "captures": {
+          "script": "**/home/agent/.claude/**"
+        }
+      },
+      "to": "actor",
+      "final": true
+    },
+    {
+      "match": "{node,bun} {script} **",
+      "when": {
+        "captures": {
+          "script": "**/home/agent/.claude/**"
+        }
+      },
+      "to": "actor",
+      "final": true
+    },
+    {
+      "match": "{sh,bash,zsh} ** {script}",
+      "when": {
+        "captures": {
+          "script": "**/.claude/plugins/**"
+        }
+      },
+      "to": "actor",
+      "final": true
+    },
+    {
+      "match": "{sh,bash,zsh} {script} **",
+      "when": {
+        "captures": {
+          "script": "**/.claude/plugins/**"
+        }
+      },
+      "to": "actor",
+      "final": true
+    },
+    {
+      "match": "{node,bun} {script} **",
+      "when": {
+        "captures": {
+          "script": "**/.claude/plugins/**"
+        }
+      },
+      "to": "actor",
+      "final": true
+    },
+    {
+      "match": "{sh,bash,zsh} ** {script}",
+      "when": {
+        "captures": {
+          "script": "**/.cache/ryugi/**"
+        }
+      },
+      "to": "actor",
+      "final": true
+    },
+    {
+      "match": "{sh,bash,zsh} {script} **",
+      "when": {
+        "captures": {
+          "script": "**/.cache/ryugi/**"
+        }
+      },
+      "to": "actor",
+      "final": true
+    },
+    {
+      "match": "{node,bun} {script} **",
+      "when": {
+        "captures": {
+          "script": "**/.cache/ryugi/**"
+        }
+      },
+      "to": "actor",
+      "final": true
+    },
+    {
+      "match": "{sh,bash,zsh} ** {script}",
+      "when": {
+        "captures": {
+          "script": "**/.artideck/**"
+        }
+      },
+      "to": "actor",
+      "final": true
+    },
+    {
+      "match": "{sh,bash,zsh} {script} **",
+      "when": {
+        "captures": {
+          "script": "**/.artideck/**"
+        }
+      },
+      "to": "actor",
+      "final": true
+    },
+    {
+      "match": "{node,bun} {script} **",
+      "when": {
+        "captures": {
+          "script": "**/.artideck/**"
+        }
+      },
+      "to": "actor",
+      "final": true
+    },
+    {
+      "match": "{sh,bash,zsh} ** {script}",
+      "when": {
+        "captures": {
+          "script": "**/opt/needy-runtime/**"
+        }
+      },
+      "to": "actor",
+      "final": true
+    },
+    {
+      "match": "{sh,bash,zsh} {script} **",
+      "when": {
+        "captures": {
+          "script": "**/opt/needy-runtime/**"
+        }
+      },
+      "to": "actor",
+      "final": true
+    },
+    {
+      "match": "{node,bun} {script} **",
+      "when": {
+        "captures": {
+          "script": "**/opt/needy-runtime/**"
+        }
+      },
+      "to": "actor",
+      "final": true
+    },
+    {
+      "match": "{node,bun} **",
+      "when": {
+        "under": "node **"
+      },
+      "to": "actor",
+      "final": true
+    },
+    {
+      "match": "{sh,bash,zsh,git,node,npm,npx,pnpm,pnpx,bun,python,python3,uv,uvx,make,cmake,ninja,xcodebuild,xcrun,swift,cargo,rustc,go,java,javac,ruby,bundle,pod,curl,wget,ls,cat,head,tail,find,rg,grep,sed,awk,sort,uniq,wc,cp,mv,rm,mkdir,touch,chmod,pwd,which,env} **",
+      "to": "local",
+      "final": true,
+      "env": {
+        "set": {
+          "HOME": "__LOCAL_HOME__",
+          "USER": "__LOCAL_USER__",
+          "LOGNAME": "__LOCAL_USER__",
+          "PATH": "__LOCAL_HOME__/.n/bin:__LOCAL_HOME__/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:__LOCAL_HOME__/Library/pnpm/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+          "TMPDIR": "/tmp"
+        },
+        "pass": [
+          "RYUGI_TOKEN",
+          "CLAUDE_CODE_TMPDIR",
+          "ANTHROPIC_API_KEY",
+          "CLAUDE_CODE_OAUTH_TOKEN"
+        ]
+      }
+    }
+  ],
+  "files": {
+    "claude": {
+      "mode": "mount",
+      "from": "executor:remote_state:~/.local/share/needy-remote-claude/remote-linux/claude/",
+      "to": "actor:~/.claude/",
+      "writable": true
+    },
+    "linux_runtime": {
+      "mode": "mount",
+      "from": "executor:remote_state:~/.local/share/needy-remote-claude/remote-linux/runtime/",
+      "to": "actor:/opt/needy-runtime/",
+      "writable": true
+    },
+    "linux_cache": {
+      "mode": "mount",
+      "from": "executor:remote_state:~/.local/share/needy-remote-claude/remote-linux/cache/",
+      "to": "actor:~/.cache/",
+      "writable": true
+    },
+    "linux_artideck": {
+      "mode": "mount",
+      "from": "executor:remote_state:~/.local/share/needy-remote-claude/remote-linux/artideck/",
+      "to": "actor:~/.artideck/",
+      "writable": true
+    },
+    "local_volumes": {
+      "mode": "mount",
+      "from": "executor:local:/Volumes/",
+      "to": "actor:/Volumes/",
+      "writable": true
+    }
+  }
+}
