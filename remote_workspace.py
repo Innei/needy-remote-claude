@@ -42,9 +42,13 @@ else:
    if actual!=item['value']:raise RuntimeError('seed content changed or failed verification: '+item['path'])
   if spec['is_git']:
    def git(*args):
-    return subprocess.run(['git','-c','core.hooksPath=/dev/null','-C',str(stage),*args],check=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+    result=subprocess.run(['git','-c','core.hooksPath=/dev/null','-C',str(stage),*args],stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+    if result.returncode:raise RuntimeError(result.stderr.decode(errors='replace'))
+    return result
    git('init','-q')
-   if spec['head']:git('fetch','-q',str(bundle),'+refs/*:refs/*')
+   # Only this fresh staging repository is affected; preserve its copied
+   # working files while allowing the source branch to match init's HEAD.
+   if spec['head']:git('fetch','-q','--update-head-ok',str(bundle),'+refs/*:refs/*')
    if spec['branch']:git('symbolic-ref','HEAD','refs/heads/'+spec['branch'])
    if spec['head']:
     git('update-ref','--no-deref' if not spec['branch'] else '--create-reflog','HEAD',spec['head'])

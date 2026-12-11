@@ -118,6 +118,15 @@ class RemoteWorkspaceTests(unittest.TestCase):
         self.assertEqual((target / 'runtime.py').read_text(), '# launcher source\n')
         self.assertFalse((target / 'backups').exists())
 
+    def test_source_branch_can_match_the_remote_default_branch(self):
+        self.git('branch', '-M', 'main')
+        with patch.dict(os.environ, {'GIT_CONFIG_COUNT': '1',
+                                     'GIT_CONFIG_KEY_0': 'init.defaultBranch',
+                                     'GIT_CONFIG_VALUE_0': 'main'}):
+            _, target = self.prepare()
+        self.assertEqual(self.git('rev-parse', 'HEAD'), self.git('rev-parse', 'HEAD', cwd=target))
+        self.assertEqual(self.git('branch', '--show-current', cwd=target).strip(), 'main')
+
 
 if __name__ == '__main__':
     unittest.main()
