@@ -30,6 +30,8 @@ Needy 可能复用较早客户端建立的 HTTP/2 代理和 SSH 连接。基础�
 
 遇到 `h2 protocol error`，保留终端给出的整个日志目录。用相同目录的客户端错误与 SSH 关闭信息判断是 SSH 链路先断，还是 SSH 仍连接而控制端先关闭协议流。日志只能反映本机实际观察到的事实，不能保证解释对端进程被强杀或宿主机瞬间失联的原因；整个本机客户端被 SIGKILL 时也可能只有开始记录。
 
+错误和日志位置之后，最后一行始终附 `needy: reattach:` 恢复提示，即使关闭日志或日志目录不可写也会显示。原命令是 `proc attach` 时直接给出原进程的接入命令；Claude 的 `run exec --actor` 则先提示 `proc ls --run RUN_ID`，再用列表中的进程 ID 执行 `proc attach PROCESS_ID`。命令保留原 config/context 或地址和凭据文件引用。这里接入的是已有独立 Claude 进程；`run attach` 对应 VM 的驱动程序，在共享环境中是保活 sleep。不会自动重放原执行命令；如果远端进程已经结束，attach 不能恢复它。
+
 目录权限为 0700、文件为 0600。不记录协议数据、程序 stdout、应用 stderr、完整 argv、环境值或 token；SSH 日志仍含主机地址、账号、密钥文件路径和公钥指纹，对外分享前脱敏。新调用时保留最近 100 份、7 天内的已结束日志；仍存活的客户端或 SSH 进程对应目录保留。
 
 `NEEDY_CONNECTION_LOG_DIR=/path/to/logs` 可改变保存位置；`NEEDY_CONNECTION_LOG=0` 可关闭。日志目录不可写时直接正常连接，不因诊断失败阻止启动。只影响新启动的客户端，不重启远端 daemon，也不重试可能已经执行的命令。

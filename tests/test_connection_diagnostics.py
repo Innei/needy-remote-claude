@@ -2,7 +2,9 @@ import json
 import os
 from pathlib import Path
 import pty
+import re
 import select
+import shlex
 import signal
 import subprocess
 import sys
@@ -36,6 +38,67 @@ class ConnectionDiagnosticsTests(unittest.TestCase):
     def events(self):
         return [json.loads(line) for p in self.logs.glob('*/events.jsonl')
                 for line in p.read_text().splitlines()]
+
+    def disconnected_client(self, arguments):
+        client = self.root/'fake needy'
+        client.write_text('#!/usr/bin/env python3\nimport sys\n'
+                          'print("terminal-output")\n'
+                          'print("error: h2 protocol error [connection.unavailable]",file=sys.stderr)\n'
+                          'sys.exit(9)\n')
+        client.chmod(0o700)
+        result = subprocess.run([sys.executable,str(SCRIPT),'--',str(client),*arguments],
+                                capture_output=True,env=self.env,timeout=10)
+        return client, result
+
+    def test_disconnected_actor_exec_explains_proc_attach_in_original_run(self):
+        config=str(self.root/'config with spaces.yaml')
+        client,result=self.disconnected_client([
+            '--config',config,'run','exec','abc123','--context','remote',
+            '--actor','--env','PRIVATE_TOKEN=not-for-the-hint','--cwd','/private/project',
+            '--','claude','--resume','private-session'])
+        self.assertEqual(result.returncode,9)
+        self.assertEqual(result.stdout,b'terminal-output\n')
+        footer=result.stderr.decode().splitlines()[-1]
+        self.assertTrue(footer.startswith('needy: reattach:'),footer)
+        commands=[shlex.split(x) for x in re.findall(r'`([^`]+)`',footer)]
+        prefix=[sys.executable,str(SCRIPT),'--',str(client),'--config',config,'--context','remote']
+        self.assertEqual(commands[0],[*prefix,'proc','ls','--run','abc123'])
+        self.assertEqual(commands[1],[*prefix,'proc','attach','PROCESS_ID'])
+        self.assertNotIn('run attach',footer)
+        self.assertNotIn('PRIVATE_TOKEN',footer)
+        self.assertNotIn('private-session',footer)
+        self.assertNotIn('/private/project',footer)
+
+    def test_disconnected_proc_attach_reuses_exact_process_and_selection(self):
+        token_file=str(self.root/'credential file')
+        client,result=self.disconnected_client([
+            'proc','attach','process-123','--address','tcp://127.0.0.1:7400',
+            '--credential-file',token_file,'--read-only'])
+        footer=result.stderr.decode().splitlines()[-1]
+        commands=[shlex.split(x) for x in re.findall(r'`([^`]+)`',footer)]
+        self.assertEqual(commands,[[sys.executable,str(SCRIPT),'--',str(client),'--address','tcp://127.0.0.1:7400',
+                                   '--credential-file',token_file,'proc','attach','process-123','--read-only']])
+
+    def test_recovery_command_still_prints_hint_on_another_disconnect(self):
+        client,first=self.disconnected_client(['proc','attach','process-123'])
+        footer=first.stderr.decode().splitlines()[-1]
+        command=shlex.split(re.findall(r'`([^`]+)`',footer)[0])
+        second=subprocess.run(command,capture_output=True,env=self.env,timeout=10)
+        self.assertEqual(second.returncode,9)
+        self.assertTrue(second.stderr.decode().splitlines()[-1].startswith('needy: reattach:'))
+
+    def test_disconnect_recovery_hint_does_not_depend_on_log_storage(self):
+        for mode in ('disabled','unwritable'):
+            with self.subTest(mode=mode):
+                self.env.pop('NEEDY_CONNECTION_LOG',None)
+                if mode=='disabled': self.env['NEEDY_CONNECTION_LOG']='0'
+                else: self.logs.write_text('not a directory')
+                _,result=self.disconnected_client(['run','exec','abc123','--actor','--','claude'])
+                self.assertEqual(result.returncode,9)
+                footer=result.stderr.decode().splitlines()[-1]
+                self.assertTrue(footer.startswith('needy: reattach:'),footer)
+                self.assertIn('proc attach PROCESS_ID',footer)
+                self.assertIn('proc ls --run abc123',footer)
 
     def test_binary_stream_and_application_stderr_are_preserved_without_capture(self):
         payload = b'PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\x00\xff'

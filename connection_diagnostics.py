@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -32,6 +33,8 @@ def configured_key():
 
 
 def event(directory, kind, **fields):
+    if directory is None:
+        return
     try:
         record = dict(at=datetime.now(timezone.utc).isoformat(), event=kind,
                       pid=os.getpid(), **fields)
@@ -165,11 +168,71 @@ def related_traces(directory, key):
         pass
 
 
+def reattach_hint(command):
+    # Parse only the CLI portion. Never repeat the child command, environment
+    # arguments or prompts, and never suggest Start again after an unknown exit.
+    args = command[1:]
+    args = args[:args.index('--')] if '--' in args else args
+    selection = []
+    positional = []
+    read_only = False
+    detach = None
+    references = {'--config', '--context', '--address', '--credential-file'}
+    with_value = references | {'--env', '-e', '--env-file', '--cwd', '--executor',
+                               '--runner', '--detach-keys', '--output', '-o',
+                               '--clipboard', '--file', '-f', '--name', '-c'}
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        option, equals, value = arg.partition('=')
+        if option in with_value:
+            if not equals:
+                index += 1
+                if index >= len(args):
+                    break
+                value = args[index]
+            if option in references:
+                selection.extend([option, value])
+            elif option == '--detach-keys':
+                detach = value
+        elif arg == '--read-only':
+            read_only = True
+        elif not arg.startswith('-'):
+            positional.append(arg)
+        index += 1
+    home = Path.home()
+    wrapper = home / '.local/share/needy-remote-claude/needy'
+    config = str(home / '.config/needy-remote-claude/config.yaml')
+    # Recovery must keep this diagnostic entry point too, so a second loss
+    # receives the same hint instead of bypassing it through the bare binary.
+    if (command[0] == str(home / '.local/bin/needy') and wrapper.is_file()
+            and ['--config', config] == selection[:2]):
+        prefix = [str(wrapper), *selection[2:]]
+    else:
+        prefix = [sys.executable, str(Path(__file__).resolve()), '--', command[0], *selection]
+    family, action = (positional + ['', ''])[:2]
+    target = positional[2] if len(positional) > 2 else None
+    if family in ('run', 'proc') and action == 'attach' and target:
+        attach = [*prefix, family, 'attach', target]
+        if read_only:
+            attach.append('--read-only')
+        if detach is not None:
+            attach.extend(['--detach-keys', detach])
+        return 'needy: reattach: after the connection recovers, run `' + shlex.join(attach) + '` if the process is still running.'
+    listing = [*prefix, 'proc', 'ls']
+    if family == 'run' and action == 'exec' and target:
+        listing.extend(['--run', target])
+    attach = [*prefix, 'proc', 'attach', 'PROCESS_ID']
+    return ('needy: reattach: after the connection recovers, run `' + shlex.join(listing)
+            + '`, then `' + shlex.join(attach) + '` using the running process ID.')
+
+
 def run(command):
     directory = session()
-    if directory is None:
-        os.execvpe(command[0], command, os.environ)
-    environment = dict(os.environ, **{SESSION: str(directory)})
+    environment = dict(os.environ)
+    environment.pop(SESSION, None)
+    if directory is not None:
+        environment[SESSION] = str(directory)
     started = time.monotonic()
     # Do not store argv: it can contain credentials, prompts or environment values.
     operation = next((command[i] + '.' + command[i+1] for i in range(1, len(command)-1)
@@ -203,15 +266,17 @@ def run(command):
     pending = b''
     candidate = None
     infrastructure = False
+    disconnected = False
     captured = 0
 
     def observe(line):
-        nonlocal candidate, infrastructure, captured
+        nonlocal candidate, infrastructure, disconnected, captured
         text = line.decode(errors='replace').rstrip('\r\n')
         # Capture only Needy's structured infrastructure error block. Application
         # stderr remains visible but is never copied into the diagnostic files.
         if text.startswith('error: '):
             candidate = text
+            disconnected = disconnected or 'h2 protocol error' in text or 'stream ended before' in text
             if re.search(r'\[(?:connection|connector|executor|process)\.[a-z_.]+\]', text):
                 infrastructure = True
         elif text.startswith('  context: ') and candidate:
@@ -255,14 +320,17 @@ def run(command):
     event(directory, 'client_exit', returncode=status,
           signal=-status if status < 0 else None,
           elapsed_ms=round((time.monotonic() - started) * 1000, 3))
-    errors = ssh_errors(directory) if status else []
+    errors = ssh_errors(directory) if status and directory is not None else []
     if errors:
         # -E keeps verbose SSH chatter off the terminal; retain its original
         # error messages when the command fails, without copying protocol bytes.
         print('\n'.join(errors), file=sys.stderr)
-    if status and (infrastructure or errors):
-        related_traces(directory, key)
-        print('needy: connection diagnostics: ' + str(directory), file=sys.stderr)
+    if status and (infrastructure or errors or disconnected):
+        if directory is not None:
+            related_traces(directory, key)
+            print('needy: connection diagnostics: ' + str(directory), file=sys.stderr)
+        # Keep recovery as the final line, after both the error and log location.
+        print(reattach_hint(command), file=sys.stderr)
     return status if status >= 0 else 128 - status
 
 
