@@ -18,6 +18,8 @@ import sys
 import tarfile
 import tempfile
 
+import ssh_transport
+
 
 BINARIES = ('needy', 'needy-linux-aarch64')
 
@@ -48,6 +50,12 @@ def validate_bundle(bundle):
         raise ValueError('this build lacks run exec --actor; use a bundle from the shared-actor branch')
     if 'fingerprint' not in command([str(bundle / 'needy'), 'config', 'profile', 'fingerprint', '--help']).lower():
         raise ValueError('this build lacks the profile fingerprint capability')
+    try:
+        multiplex = command([str(bundle / 'needy'), 'proxy-command', '--help'])
+    except subprocess.CalledProcessError:
+        raise ValueError('this build lacks proxy-command multiplexing; keep a build with persistent control connections') from None
+    if '--socket' not in multiplex or '--idle-secs' not in multiplex:
+        raise ValueError('this build lacks proxy-command multiplexing; keep a build with persistent control connections')
     return manifest
 
 
@@ -224,7 +232,7 @@ class Updater:
         if argument:
             argv.append(argument)
         try:
-            result = subprocess.run([*self.transport['ssh'], self.transport['destination'], shlex.join(argv)],
+            result = subprocess.run([*ssh_transport.command(self.transport), self.transport['destination'], shlex.join(argv)],
                                     stdin=stream, stdout=subprocess.PIPE, text=True, check=True, timeout=600)
         except subprocess.CalledProcessError as error:
             raise RuntimeError(f'remote {action} failed with exit {error.returncode}; no automatic retry or rollback') from None
