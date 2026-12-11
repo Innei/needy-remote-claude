@@ -29,9 +29,21 @@ with (root/'fake.lock').open('w') as lock:
  elif args[:3]==['config','profile','show']:
   print((root/'resolved.json').read_text())
  elif args[:2]==['run','ls']:
+  if (root/'reject-list').exists():
+   print('history inventory unavailable',file=sys.stderr);sys.exit(8)
   (root/'query-started').touch()
   if (root/'delay-list').exists(): time.sleep(.5)
   print(json.dumps(runs))
+ elif args[:2]==['run','get']:
+  (root/'query-started').touch()
+  if (root/'delay-list').exists(): time.sleep(.5)
+  if (root/'deny-get').exists():
+   print('lookup permission denied',file=sys.stderr);sys.exit(8)
+  matches=[run for run in runs if run['name']==args[2] or run['id']==args[2]]
+  live=[run for run in matches if run['state'] in ('creating','running')]
+  if len(live)>1:
+   print('shared name is ambiguous',file=sys.stderr);sys.exit(8)
+  print(json.dumps(next(iter(live or matches),None)))
  elif args[:2]==['run','create']:
   if (root/'fail-create').exists():
    print('create failed',file=sys.stderr);sys.exit(9)
@@ -103,6 +115,40 @@ class RuntimeTests(unittest.TestCase):
     def calls(self, verb):
         path = self.root / 'calls.jsonl'
         return [args for args in map(json.loads, path.read_text().splitlines()) if args[:2] == ['run', verb]]
+
+    def test_shared_vm_reuse_does_not_depend_on_history_inventory(self):
+        self.assertEqual(self.run_cli('start').returncode, 0)
+        (self.root / 'reject-list').touch()
+        result = self.run_cli('start', '--', '--continue')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.calls('create')), 1)
+        self.assertEqual([args[2] for args in self.calls('exec')], ['run-1', 'run-1'])
+
+    def test_missing_shared_vm_can_be_created_without_history_inventory(self):
+        (self.root / 'reject-list').touch()
+        result = self.run_cli('start')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.calls('create')), 1)
+
+    def test_failed_direct_lookup_does_not_create_a_duplicate_shared_vm(self):
+        self.assertEqual(self.run_cli('start').returncode, 0)
+        (self.root / 'deny-get').touch()
+        result = self.run_cli('start')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(len(self.calls('create')), 1)
+        self.assertEqual(len(self.calls('exec')), 1)
+        self.assertIn('lookup permission denied', result.stderr)
+
+    def test_duplicate_live_names_fail_before_starting_another_session(self):
+        self.assertEqual(self.run_cli('start').returncode, 0)
+        path = self.root / 'runs.json'
+        runs = json.loads(path.read_text())
+        runs.append(dict(runs[0], id='run-other'))
+        path.write_text(json.dumps(runs))
+        result = self.run_cli('start')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(len(self.calls('create')), 1)
+        self.assertEqual(len(self.calls('exec')), 1)
 
     def test_remote_project_launch_uses_actor_cwd_without_a_client_workspace(self):
         ssh = self.root / 'ssh'

@@ -19,7 +19,7 @@ class UpdateTests(unittest.TestCase):
         self.root = Path(self.temp.name).resolve()
         self.bundle = self.root / 'bundle'
         self.bundle.mkdir()
-        (self.bundle / 'needy').write_text('#!/bin/sh\nif [ "$1" = --version ]; then echo "needy 0.0.44"; else echo --actor fingerprint; fi\n')
+        (self.bundle / 'needy').write_text('#!/bin/sh\nif [ "$1" = --version ]; then echo "needy 0.0.44"; else echo --actor fingerprint --missing-ok --live-only; fi\n')
         (self.bundle / 'needy').chmod(0o755)
         (self.bundle / 'needy-linux-aarch64').write_bytes(b'\x7fELFguest-fixture')
         self.manifest()
@@ -33,6 +33,12 @@ class UpdateTests(unittest.TestCase):
     def test_bundle_rejects_a_tampered_guest_before_installing_either_machine(self):
         (self.bundle / 'needy-linux-aarch64').write_bytes(b'tampered')
         with self.assertRaisesRegex(ValueError, 'checksum'):
+            update.validate_bundle(self.bundle)
+
+    def test_bundle_without_direct_run_lookup_is_rejected_before_activation(self):
+        (self.bundle / 'needy').write_text('#!/bin/sh\nif [ "$1" = --version ]; then echo "needy 0.0.44"; else echo --actor fingerprint; fi\n')
+        self.manifest()
+        with self.assertRaisesRegex(ValueError, 'direct run lookup'):
             update.validate_bundle(self.bundle)
 
     def test_bundle_requires_the_same_declared_version_and_actor_support(self):

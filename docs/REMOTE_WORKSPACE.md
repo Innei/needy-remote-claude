@@ -33,6 +33,8 @@ flowchart TB
 
 shell profile 使用 `[/bin/bash, --rcfile, /opt/needy-runtime/shell-init.bash, -i]`。先把仓库的 `bin/remote-shell-init.bash` 上传为远端 `runtime/shell-init.bash`；入口通过 `NEEDY_PROJECT_CWD` 切换到相同项目。
 
+共享 Claude 入口需要支持 `run get --live-only --missing-ok` 的客户端。它按配置指纹对应的名称直接查找实例；执行端拿到完整 ID 后使用 GetRun，正常复用不读取全部历史。仅在同名历史导致 GetRun 返回名称歧义时，客户端会读取历史列表以区分“都已结束”和“有多个活跃实例”；查询失败不会被当成不存在来创建重复 VM。更新器会拒绝缺少这些能力的构建。
+
 检查两个 profile 后，最后才从 `examples/remote-workspace.json` 创建开关文件。现有 VM 不会被自动停止；新的配置指纹会选择新的共享环境。`runtime.py stop` 会结束当前匹配环境，须先退出其中的会话。
 
 ## Linux 工具与 adeck 更新

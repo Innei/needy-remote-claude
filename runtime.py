@@ -109,7 +109,7 @@ class Runtime:
     def command(self, *args):
         label = {
             ('config', 'profile'): 'Checking resolved profile and image lock',
-            ('run', 'ls'): 'Connecting to remote control and checking shared environments',
+            ('run', 'get'): 'Looking up shared environment on remote control',
             ('run', 'create'): 'Creating shared environment; waiting for VM and executors',
             ('run', 'stop'): 'Stopping shared environment',
         }.get(args[:2], 'Contacting Needy')
@@ -119,13 +119,14 @@ class Runtime:
         return result.stdout.strip()
 
     def live_run(self):
-        runs = json.loads(self.command('run', 'ls', '-o', 'json'))
-        matches = [run for run in runs if run['name'] == self.name
-                   and run['state'] in ('creating', 'running')
-                   and not any(executor.get('lost') for executor in run.get('executors', []))]
-        if len(matches) > 1:
-            raise RuntimeError('multiple matching shared environments; inspect needy run ls before starting another')
-        return matches[0] if matches else None
+        run = json.loads(self.command('run', 'get', self.name, '--live-only', '--missing-ok', '-o', 'json'))
+        if run is None:
+            return None
+        if run['name'] != self.name:
+            raise RuntimeError('shared-environment lookup returned a different name; inspect the remote control')
+        if run['state'] in ('creating', 'running') and not any(executor.get('lost') for executor in run.get('executors', [])):
+            return run
+        return None
 
     def ensure(self, run=UNQUERIED):
         if run is UNQUERIED:

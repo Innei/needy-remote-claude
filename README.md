@@ -58,7 +58,7 @@ Claude 参数会放到 needy 的 `--` 后透传。环境变量按“公共 `.env
 
 `needy-remote-claude` 按本机、远端连接、解析后的 profile、recipe 和镜像锁定复用常驻 VM。每次启动都创建独立 Claude 进程和终端，并单独传入项目目录、环境变量和参数。退出 Claude 不会停止 VM；多个 Claude 可以使用同一 guest 内的 Unix socket 或 loopback 服务。开发命令和插件 hook 继续按 profile 路由到本机，guest 与本机仍是不同的进程空间。
 
-需要包含 `run exec --actor` 和 `config profile fingerprint` 的 needy 构建。本项目保留原始 `claude.yaml` 及其镜像 lock，不会为复用切换镜像来源。
+需要包含 `run exec --actor`、`config profile fingerprint` 和 `run get --live-only --missing-ok` 的 needy 构建。启动器按共享环境名称直接查询；独立进程收到完整 ID 后也直接查询该实例，复用路径不再两次拉取历史列表。本项目保留原始 `claude.yaml` 及其镜像 lock，不会为复用切换镜像来源。
 
 ```sh
 python3 ~/.config/needy-remote-claude/runtime.py status
