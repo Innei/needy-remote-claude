@@ -136,6 +136,25 @@ class ConnectionDiagnosticsTests(unittest.TestCase):
         self.assertIn('shared SSH marker',snapshots[0].read_text())
         self.assertTrue(any(e['event']=='related_ssh_snapshot' for e in self.events()))
 
+    def test_retention_removes_only_completed_owned_logs(self):
+        self.logs.mkdir()
+        old = self.logs/'20000101T000000Z-999999-aaaaaaaaaaaa'
+        active = self.logs/f'20000101T000000Z-{os.getpid()}-bbbbbbbbbbbb'
+        unrelated = self.logs/'20000101T000000Z-999998-cccccccccccc'
+        for path in (old,active,unrelated):
+            path.mkdir()
+            (path/'keep').write_text('evidence')
+        for path in (old,active):
+            (path/'events.jsonl').write_text(json.dumps({
+                'event':'client_start','pid':int(path.name.split('-')[1])})+'\n')
+        for path in (old,active,unrelated):
+            os.utime(path,(1,1))
+        result=self.run_client('print("entry-ran")')
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertFalse(old.exists())
+        self.assertEqual((active/'keep').read_text(),'evidence')
+        self.assertEqual((unrelated/'keep').read_text(),'evidence')
+
     def test_term_reaches_child_and_records_signal_exit(self):
         child_file = self.root/'child-pid'
         source = ('import os,time; from pathlib import Path; '
