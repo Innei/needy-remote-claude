@@ -1,8 +1,8 @@
 # needy-remote-claude
 
-让 **Claude Code 在远端运行**。支持保留本机开发环境，也支持把项目、插件、skills 和开发命令全部移到远端。
+让 **Claude Code 在远端运行，项目和开发命令继续使用本机**。
 
-全远端模式不向 Actor 挂载本机目录，项目首次导入后以远端副本为准。配置、Linux 工具与更新说明见 [远端工作区](docs/REMOTE_WORKSPACE.md)。下文的本机 executor 和实时共享说明适用于原有模式。
+Claude 状态、plugins 和 skills 可以单独放在远端，减少启动时跨网读写本机状态文件；项目始终实时挂载，不导入远端。配置和 Linux 插件更新说明见 [远端状态](docs/REMOTE_STATE.md)。下文的原始模板保留本机 Claude 状态挂载，也可按该文档切换。
 
 这是一套基于 [needy](https://github.com/needy-dev/needy) 的个人配置，包含启动脚本、脱敏模板、安装过程和排障记录。当前配置面向本机 macOS + 远端 Apple Silicon Mac，整理时两端使用 **needy 0.0.37**。
 
@@ -14,7 +14,7 @@
 | --- | --- |
 | 希望 Claude 使用远端网络，同时保留本机开发环境 | 远端 Linux Actor 运行 Claude；`native` executor 在本机运行 Git、Node、包管理器、Xcode 等命令 |
 | 两端目录不同，绝对路径、`cd` 或工具引用出错 | 工作区、cwd 和 host filesystem 使用 identity 映射，保留本机绝对路径 |
-| 每次新建 Actor 都要重新设置，退出异常后丢失状态 | Claude 配置目录实时挂载到本机，保存设置、会话、信任记录和插件数据 |
+| 每次新建 Actor 都要重新设置，退出异常后丢失状态 | Claude 配置目录持久化；可使用原本机挂载，或切换到远端状态模式 |
 | 插件登记路径指向 macOS，Actor 却使用 Linux HOME | 同一份 Claude 配置同时挂载到本机绝对路径和 Actor 的 `~/.claude`；旧插件登记路径仍需按安装文档检查 |
 | adeck / Ryugi hook 缺少会话环境，或继承错误的 HOME/PATH | 匹配的 hook 路由到本机，只转发指定上下文变量，并设置本机 HOME/PATH |
 | 临时 socket 与 Bash 任务输出对目录的需求不同 | `TMPDIR=/tmp` 配合 hybrid `/tmp`；`CLAUDE_CODE_TMPDIR` 使用两端可见的本机目录 |
@@ -33,7 +33,8 @@ flowchart TB
     daemon --> actor[远端 Linux Actor：Claude Code]
     actor -->|模型请求| network[远端网络出口]
     actor -->|开发命令 / 指定插件 hook| executor[本机 native executor]
-    actor <-->|实时挂载 / 相同绝对路径| files[本机项目 + 独立 Claude 状态目录]
+    actor <-->|实时挂载 / 相同绝对路径| files[本机项目]
+    actor <-->|按配置选择存储位置| state[持久化 Claude 状态、plugins、skills]
     executor --> files
 ```
 
@@ -56,7 +57,7 @@ Claude 参数会放到 needy 的 `--` 后透传。环境变量按“公共 `.env
 
 ### 共享 Claude 运行环境
 
-`needy-remote-claude` 按本机、远端连接、解析后的 profile、recipe 和镜像锁定复用常驻 VM。每次启动都创建独立 Claude 进程和终端，并单独传入项目目录、环境变量和参数。退出 Claude 不会停止 VM；多个 Claude 可以使用同一 guest 内的 Unix socket 或 loopback 服务。开发命令和插件 hook 继续按 profile 路由到本机，guest 与本机仍是不同的进程空间。
+`needy-remote-claude` 按本机、远端连接、解析后的 profile、recipe 和镜像锁定复用常驻 VM。每次启动都创建独立 Claude 进程和终端，并单独传入本机项目目录、环境变量和参数。退出 Claude 不会停止 VM；多个 Claude 可以使用同一 guest 内的 Unix socket 或 loopback 服务。开发命令继续按 profile 路由到本机；远端状态模式的插件 hook 留在 Linux Actor。guest 与本机仍是不同的进程空间。
 
 需要包含 `run exec --actor`、`config profile fingerprint` 和 `run get --live-only --missing-ok` 的 needy 构建。启动器按共享环境名称直接查询；独立进程收到完整 ID 后也直接查询该实例，复用路径不再两次拉取历史列表。本项目保留原始 `claude.yaml` 及其镜像 lock，不会为复用切换镜像来源。
 

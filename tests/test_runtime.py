@@ -49,7 +49,8 @@ with (root/'fake.lock').open('w') as lock:
    print('create failed',file=sys.stderr);sys.exit(9)
   time.sleep(.1)
   ident='run-'+str(len(runs)+1)
-  runs.append(dict(id=ident,name=args[args.index('--name')+1],state='running',tty=True,executors=[],profile=args[args.index('-f')+1]))
+  name=args[args.index('--name')+1] if '--name' in args else ident
+  runs.append(dict(id=ident,name=name,state='running',tty=True,executors=[],profile=args[args.index('-f')+1]))
   db.write_text(json.dumps(runs));print(ident)
  elif args[:2]==['run','stop']:
   for run in runs:
@@ -150,29 +151,51 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(len(self.calls('create')), 1)
         self.assertEqual(len(self.calls('exec')), 1)
 
-    def test_remote_project_launch_uses_actor_cwd_without_a_client_workspace(self):
-        ssh = self.root / 'ssh'
-        ssh.write_text('#!/bin/sh\nshift\nexec /bin/sh -c "$*"\n')
-        ssh.chmod(0o700)
-        (self.config / 'transport.json').write_text(json.dumps({
-            'ssh': [str(ssh)], 'destination': 'example.test', 'forward': '127.0.0.1:1',
-        }))
-        (self.config / 'remote-workspace.json').write_text(json.dumps({
-            'mode': 'remote', 'remote_directory': str(self.root / 'remote projects'),
-        }))
-        (self.root / 'resolved.json').write_text('{"host_fs":false,"executors":{},"files":{}}')
-        (self.project / 'note.txt').write_text('keep this work\n')
+    def test_remote_state_keeps_projects_mounted_from_the_client_without_import(self):
+        self.env['HOME'] = str(self.root)
+        (self.config / 'remote-state.json').write_text('{"mode":"remote"}')
+        (self.config / 'remote-workspace.json').write_text('{"mode":"remote"}')
+        (self.project / 'note.txt').write_text('local work\n')
         result = self.run_cli('start')
         self.assertEqual(result.returncode, 0, result.stderr)
         created = self.calls('create')[0]
         executed = self.calls('exec')[0]
-        self.assertNotIn('--workspace-from', created)
-        self.assertNotIn('--workspace', created)
-        actor_cwd = executed[executed.index('--cwd') + 1]
-        self.assertTrue(actor_cwd.startswith('/workspace/'), actor_cwd)
-        target = self.root / 'remote projects' / Path(actor_cwd).relative_to('/workspace')
-        self.assertEqual((target / 'note.txt').read_text(), 'keep this work\n')
+        self.assertEqual(created[created.index('--workspace-from') + 1], 'executor:local:' + str(self.root))
+        self.assertEqual(created[created.index('--workspace') + 1], str(self.root))
+        self.assertEqual(executed[executed.index('--cwd') + 1], str(self.project))
+        self.assertEqual((self.project / 'note.txt').read_text(), 'local work\n')
+        self.assertNotIn('Preparing persistent remote project', result.stderr)
         self.assertNotIn('--messaging-socket-path', executed)
+
+    def test_remote_state_projects_reuse_one_vm_and_skip_local_state_writeback(self):
+        local = self.enable_cache()
+        self.env['HOME'] = str(self.root)
+        (self.config / 'remote-state.json').write_text('{"mode":"remote"}')
+        other = self.root / 'project two'
+        other.mkdir()
+        for cwd in [self.project, other]:
+            result = self.run_cli('start', cwd=cwd)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.calls('create')), 1)
+        self.assertEqual([args[args.index('--cwd') + 1] for args in self.calls('exec')],
+                         [str(self.project), str(other)])
+        self.assertFalse((self.root / 'remote-cache').exists())
+        self.assertEqual(json.loads((local / '.claude.json').read_text()), {'value': 0})
+
+    def test_remote_state_shell_mounts_the_current_local_project(self):
+        self.env['HOME'] = str(self.root)
+        (self.config / 'remote-state.json').write_text('{"mode":"remote"}')
+        (self.config / 'remote-workspace.json').write_text('{"mode":"remote"}')
+        client = self.root / '.local/share/needy-remote-claude/needy'
+        client.parent.mkdir(parents=True)
+        client.write_text(FAKE)
+        client.chmod(0o700)
+        result = subprocess.run(['sh', str(SCRIPT.with_name('start-zsh.sh'))],
+                                env=self.env, cwd=self.project, capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        created = self.calls('create')[0]
+        self.assertEqual(created[created.index('--workspace') + 1], str(self.project))
+        self.assertEqual(created[created.index('--workspace-from') + 1], 'executor:local:' + str(self.project))
 
     def test_concurrent_starts_create_one_vm_and_independent_commands(self):
         command, kwargs = self.command('start', '--', '--continue')

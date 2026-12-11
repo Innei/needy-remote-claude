@@ -14,7 +14,6 @@ import time
 import uuid
 
 import state_cache
-import remote_workspace
 
 UNQUERIED = object()
 STARTED = time.monotonic()
@@ -61,6 +60,15 @@ class Phase:
                 self.write(f'{self.label}: completed in {elapsed:.1f}s')
 
 
+def remote_state_enabled(config):
+    path = config / 'remote-state.json'
+    settings = json.loads(path.read_text()) if path.exists() else {}
+    mode = settings.get('mode', 'off')
+    if mode not in ('off', 'remote'):
+        raise ValueError('remote-state mode must be off or remote')
+    return mode == 'remote'
+
+
 class Runtime:
     def __init__(self, progress=True, verbose=False):
         self.progress, self.verbose = progress, verbose
@@ -69,8 +77,8 @@ class Runtime:
         self.client = os.environ.get('NEEDY_REMOTE_CLAUDE_CLIENT', str(home / '.local/share/needy-remote-claude/needy'))
         self.directory = Path(os.environ.get('NEEDY_REMOTE_CLAUDE_RUNTIME_DIR', home / '.local/share/needy-remote-claude/runtime'))
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        self.projects = remote_workspace.load(self.config, self.directory)
-        self.cache = None if self.projects is not None else state_cache.load(self.config, self.directory)
+        self.remote_state = remote_state_enabled(self.config)
+        self.cache = None if self.remote_state else state_cache.load(self.config, self.directory)
         self.profile = self.config / 'claude.yaml'
         self.resolved = None
         if self.cache is not None:
@@ -93,9 +101,8 @@ class Runtime:
             for path in [Path(__file__), self.config / 'config.yaml', self.config / 'transport.json']:
                 digest.update(str(path).encode() + b'\0' + path.read_bytes() + b'\0')
         digest.update(self.command('config', 'profile', 'fingerprint', str(self.profile)).encode())
-        if self.projects is not None:
-            digest.update((self.config / 'remote-workspace.json').read_bytes())
-            digest.update(Path(remote_workspace.__file__).read_bytes())
+        if self.remote_state:
+            digest.update((self.config / 'remote-state.json').read_bytes())
         if self.cache is not None:
             digest.update(Path(state_cache.__file__).read_bytes())
         binary = Path(self.client) if 'NEEDY_REMOTE_CLAUDE_CLIENT' in os.environ else home / '.local/bin/needy'
@@ -137,7 +144,7 @@ class Runtime:
             return run['id']
         # Use the original profile path so its inline image lock stays effective.
         # The entry program is launched by guest init, outside capture routing.
-        workspace = [] if self.projects is not None else [
+        workspace = [
             '--workspace', str(Path.home()),
             '--workspace-from', 'executor:local:' + str(Path.home()),
             '--workspace-writable',
@@ -196,16 +203,13 @@ class Runtime:
             except OSError:
                 pass
         actor_cwd = str(cwd)
-        if self.projects is not None:
-            with Phase('Preparing persistent remote project', self.progress, self.verbose):
-                actor_cwd = self.projects.prepare(cwd)
         command = [self.client, 'run', 'exec', ident, '--actor',
                    '-t' if sys.stdin.isatty() else '-T', '--cwd', actor_cwd,
                    '--env-file', str(self.config / '.env')]
         if cwd != self.config and (cwd / '.env').exists():
             command.extend(['--env-file', str(cwd / '.env')])
         options = arguments[:arguments.index('--')] if '--' in arguments else arguments
-        if self.projects is None and not any(arg == '--messaging-socket-path' or arg.startswith('--messaging-socket-path=')
+        if not self.remote_state and not any(arg == '--messaging-socket-path' or arg.startswith('--messaging-socket-path=')
                                               for arg in options):
             # Needy keeps /tmp/cc-socks entirely actor-local. CLAUDE_CODE_TMPDIR
             # remains shared so commands routed to the client can return output.
@@ -252,10 +256,7 @@ def main():
                 if isinstance(mapping, dict):
                     feedback('MAP ' + name + ' ' + json.dumps(mapping.get('from')) + ' -> ' + json.dumps(mapping.get('to'))
                              + ' mode=' + str(mapping.get('mode', 'unknown')))
-            if runtime.projects is not None:
-                feedback('MAP workspace executor:remote_state:' + json.dumps(runtime.projects.root) + ' -> actor:/workspace')
-            else:
-                feedback('MAP workspace executor:local:' + json.dumps(str(Path.home())) + ' -> actor:' + json.dumps(str(Path.home())))
+            feedback('MAP workspace executor:local:' + json.dumps(str(Path.home())) + ' -> actor:' + json.dumps(str(Path.home())))
         return runtime.run(sys.argv[1], arguments)
 
 
